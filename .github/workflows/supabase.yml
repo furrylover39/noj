@@ -1,0 +1,30 @@
+# supabase/ 폴더가 바뀌면 DB 구조(schema.sql)를 적용하고 채점 함수(grade)를 배포한다.
+# 필요한 저장소 비밀값: SUPABASE_ACCESS_TOKEN (Supabase 계정 → Access Tokens)
+name: Supabase 배포
+on:
+  push:
+    branches: [main]
+    paths: ['supabase/**', '.github/workflows/supabase.yml']
+  workflow_dispatch:
+env:
+  PROJECT_REF: avlwlebqbptrnyusktyi
+  SUPABASE_ACCESS_TOKEN: ${{ secrets.SUPABASE_ACCESS_TOKEN }}
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: 비밀값 확인
+        run: test -n "$SUPABASE_ACCESS_TOKEN" || { echo "::error::저장소 Settings → Secrets → Actions 에 SUPABASE_ACCESS_TOKEN 을 넣어 주세요."; exit 1; }
+      - name: DB 구조 적용 (schema.sql, 여러 번 실행해도 안전)
+        run: |
+          jq -Rs '{query: .}' supabase/schema.sql > /tmp/q.json
+          code=$(curl -sS -o /tmp/r.json -w '%{http_code}' -X POST \
+            "https://api.supabase.com/v1/projects/$PROJECT_REF/database/query" \
+            -H "Authorization: Bearer $SUPABASE_ACCESS_TOKEN" -H 'Content-Type: application/json' --data @/tmp/q.json)
+          cat /tmp/r.json; echo
+          test "$code" -lt 300
+      - uses: supabase/setup-cli@v1
+        with: { version: latest }
+      - name: 채점 함수 배포
+        run: supabase functions deploy grade --project-ref "$PROJECT_REF" --no-verify-jwt --use-api

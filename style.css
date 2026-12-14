@@ -292,3 +292,36 @@ body:not(.online) .onl{display:none!important}
 .authb{white-space:nowrap}
 .authb.nick{font-weight:700;color:var(--ink)}
 .ok{color:var(--ac)}
+
+/* 마이페이지 */
+.uhead{display:flex;justify-content:space-between;align-items:flex-start;gap:12px;flex-wrap:wrap}
+.ustats{display:grid;grid-template-columns:repeat(auto-fit,minmax(130px,1fr));border:1px solid var(--rule);border-radius:4px;margin:12px 0}
+.ustats div{padding:12px 14px;border-right:1px solid var(--rule);display:flex;flex-direction:column}
+.ustats div:last-child{border-right:0}
+.ustats b{font:700 22px/1.2 var(--sans);color:var(--head)}.ustats span{font-size:13px;color:var(--mute)}
+.grass{padding:4px 0 2px}
+.grass>div{min-width:640px}
+.gmon{display:grid;column-gap:3px;font-size:11px;color:var(--mute);height:16px;white-space:nowrap}
+.gbody{display:grid;grid-auto-flow:column;grid-auto-columns:1fr;gap:3px}
+.gcol{display:grid;gap:3px}
+.gcol i{display:block;aspect-ratio:1;border-radius:2px}
+.glegend i{width:11px;height:11px;border-radius:2px}
+.glegend{display:flex;align-items:center;gap:3px;justify-content:flex-end;font-size:12px;color:var(--mute);margin:4px 0 8px}
+.glegend i{display:inline-block}
+.g0{background:light-dark(#ebedf0,#22272e)}.g1{background:light-dark(#9be9a8,#0e4429)}.g2{background:light-dark(#40c463,#006d32)}
+.g3{background:light-dark(#30a14e,#26a641)}.g4{background:light-dark(#216e39,#39d353)}.g-x{visibility:hidden}
+.ucols{display:grid;grid-template-columns:1fr 1fr;gap:24px}
+@media (max-width:800px){.ucols{grid-template-columns:1fr}.ustats div{border-bottom:1px solid var(--rule)}}
+table.tiers td{padding:6px 8px;border-bottom:1px solid var(--rule)}
+.barc{width:40%}
+.pbar{height:8px;background:var(--soft);border-radius:4px;overflow:hidden;flex:1}
+.pbar i{display:block;height:100%}.pbar i:not([class]){background:var(--blue)}
+.fields{display:grid;gap:12px}
+.fldh{display:flex;justify-content:space-between;border-bottom:1px solid var(--rule);margin-bottom:4px}
+.fldr{display:grid;grid-template-columns:110px 1fr 32px;align-items:center;gap:8px;margin:3px 0}
+.fldr .tag{justify-self:start}
+.pids{display:flex;flex-wrap:wrap;gap:4px 6px;margin-bottom:12px}
+.pidl{display:inline-flex;align-items:center;gap:4px;padding:2px 7px;border:1px solid var(--rule);border-radius:3px;font-size:14px}
+.pidl.okl{color:var(--ac)}.pidl.nol{color:var(--wa)}
+.pidl .dot{width:8px;height:8px;border-radius:50%;display:inline-block}
+a.me{cursor:pointer}

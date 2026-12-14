@@ -63,7 +63,8 @@
     if (!el) return;
     const v = levelInfo(myXp());
     el.innerHTML = `<b>Lv ${v.L}</b><span class="xpbar" aria-hidden="true"><i style="width:${Math.round(v.frac * 100)}%"></i></span><span>${v.xp} XP</span>`;
-    el.title = `다음 레벨까지 ${v.hi - v.xp} XP`;
+    el.title = `다음 레벨까지 ${v.hi - v.xp} XP · 눌러서 마이페이지`;
+    el.href = ON.on && !ON.user ? '#login' : '#user-me';
     const a = document.getElementById('auth');
     if (a) a.innerHTML = authHtml();
   }
@@ -1344,7 +1345,7 @@
   function authHtml() {
     if (!ON.on) return '';
     if (!ON.user) return '<a class="btn ghost authb" href="#login">로그인</a>';
-    return `<a class="authb nick" href="#login" title="내 계정">${ON.profile ? esc(ON.profile.nickname) : '닉네임 정하기'}${ON.admin ? ' <span class="setb main">관리자</span>' : ''}</a>`;
+    return `<a class="authb nick" href="${ON.profile ? '#user-' + ON.user.id : '#login'}" title="${ON.profile ? '마이페이지' : '내 계정'}">${ON.profile ? esc(ON.profile.nickname) : '닉네임 정하기'}${ON.admin ? ' <span class="setb main">관리자</span>' : ''}</a>`;
   }
 
   function viewLogin() {
@@ -1427,7 +1428,7 @@
       <h1>랭킹</h1>
       <p class="sub">처음 맞힌 문제의 티어 XP 합으로 순위를 매깁니다. 같으면 푼 문제 수, 그다음 가입 순서.</p>
       <div class="scroll"><table><thead><tr><th class="n">순위</th><th>닉네임</th><th class="n">Lv</th><th class="n">XP</th><th class="n">푼 문제</th></tr></thead><tbody>
-      ${(data || []).map((r, i) => `<tr class="${r.user_id === me ? 'solved' : ''}"><td class="n">${i + 1}</td><td>${esc(r.nickname)}${r.user_id === me ? ' <span class="badge AC">나</span>' : ''}</td><td class="n">${levelInfo(r.xp).L}</td><td class="n">${r.xp}</td><td class="n">${r.solved}</td></tr>`).join('')}
+      ${(data || []).map((r, i) => `<tr class="${r.user_id === me ? 'solved' : ''}"><td class="n">${i + 1}</td><td><a href="#user-${r.user_id}">${esc(r.nickname)}</a>${r.user_id === me ? ' <span class="badge AC">나</span>' : ''}</td><td class="n">${levelInfo(r.xp).L}</td><td class="n">${r.xp}</td><td class="n">${r.solved}</td></tr>`).join('')}
       </tbody></table></div>`;
   }
 
@@ -1492,6 +1493,130 @@
   /* ───────── 라우팅 ───────── */
 
   let viewKeys = null;
+  /* 마이페이지(백준식): 요약 · 잔디 달력 · 티어/분야 분포 · 맞은/못 푼 문제 번호 */
+  // rows: [{ pid, first (처음 맞힌 시각 ms | null), tries, acs }]
+  function rowsFromSubs(subs) {
+    const m = new Map();
+    for (const s of subs) {
+      if (s.part != null) continue;
+      const r = m.get(s.pid) || { pid: s.pid, first: null, tries: 0, acs: 0 };
+      if (!s.migrated) r.tries++;
+      if (s.verdict === 'AC') { r.acs++; if (r.first == null || s.at < r.first) r.first = s.at; }
+      m.set(s.pid, r);
+    }
+    return [...m.values()];
+  }
+  const dayKey = (t) => { const d = new Date(t); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`; };
+  function streaks(days) {
+    // days: Set of 'YYYY-MM-DD' (푼 날). 현재 연속은 오늘 또는 어제까지 이어진 경우만 센다
+    const keys = [...days].sort();
+    let best = 0, run = 0, prev = null;
+    for (const k of keys) {
+      const t = new Date(k + 'T00:00:00').getTime();
+      run = prev != null && Math.round((t - prev) / 864e5) === 1 ? run + 1 : 1;
+      best = Math.max(best, run); prev = t;
+    }
+    let cur = 0;
+    const d = new Date(); d.setHours(0, 0, 0, 0);
+    if (!days.has(dayKey(d))) d.setDate(d.getDate() - 1);
+    while (days.has(dayKey(d))) { cur++; d.setDate(d.getDate() - 1); }
+    return { cur, best };
+  }
+  function grassHtml(perDay) {
+    const end = new Date(); end.setHours(0, 0, 0, 0);
+    const start = new Date(end); start.setDate(start.getDate() - 364 - start.getDay()); // 일요일부터
+    const lvl = (n) => (n === 0 ? 0 : n === 1 ? 1 : n <= 3 ? 2 : n <= 6 ? 3 : 4);
+    let cols = '', months = '', lastM = -1, w = 0;
+    for (const d = new Date(start); d <= end; w++) {
+      let cells = '';
+      if (d.getMonth() !== lastM && d.getDate() <= 7) { months += `<span style="grid-column:${w + 1}">${d.getMonth() + 1}월</span>`; lastM = d.getMonth(); }
+      for (let i = 0; i < 7; i++, d.setDate(d.getDate() + 1)) {
+        if (d > end) { cells += '<i class="g-x"></i>'; continue; }
+        const k = dayKey(d), n = perDay.get(k) || 0;
+        cells += `<i class="g${lvl(n)}" title="${k} · ${n ? n + '문제 해결' : '해결 없음'}"></i>`;
+      }
+      cols += `<div class="gcol">${cells}</div>`;
+    }
+    return `<div class="grass scroll"><div class="gmon" style="grid-template-columns:repeat(${w},1fr)">${months}</div><div class="gbody">${cols}</div></div>
+      <div class="glegend">적음 <i class="g0"></i><i class="g1"></i><i class="g2"></i><i class="g3"></i><i class="g4"></i> 많음</div>`;
+  }
+  async function viewUser(uid) {
+    view.innerHTML = '<p class="sub">불러오는 중…</p>';
+    const here = location.hash;
+    let name = '내 기록', rows, rank = null, isMe = true;
+    if (ON.on) {
+      if (uid === 'me') { if (!ON.user) { location.hash = 'login'; return; } uid = ON.user.id; }
+      isMe = !!ON.user && ON.user.id === uid;
+      const [{ data: prof }, { data: sol, error }, { data: rk }] = await Promise.all([
+        sb.from('profiles').select('nickname').eq('id', uid).maybeSingle(),
+        sb.rpc('user_solved', { uid }),
+        sb.rpc('ranking', { lim: 1000 }),
+      ]);
+      if (location.hash !== here) return;
+      if (error) { view.innerHTML = `<h1>마이페이지</h1><p class="err">${esc(error.message)}</p>`; return; }
+      if (!prof) { view.innerHTML = '<h1>사용자를 찾을 수 없습니다</h1><p><a href="#rank">랭킹으로</a></p>'; return; }
+      name = prof.nickname;
+      rows = (sol || []).map((r) => ({ pid: Number(r.problem_id), first: r.first_ac ? Date.parse(r.first_ac) : null, tries: r.tries, acs: r.acs }));
+      const i = (rk || []).findIndex((r) => r.user_id === uid);
+      if (i >= 0) rank = i + 1;
+    } else rows = rowsFromSubs(db.submissions);
+    const byId = new Map(db.problems.map((p) => [p.id, p]));
+    rows = rows.filter((r) => byId.has(r.pid));
+    const solved = rows.filter((r) => r.first != null).sort((a, b) => a.pid - b.pid);
+    const failed = rows.filter((r) => r.first == null).sort((a, b) => a.pid - b.pid);
+    const xp = solved.reduce((s, r) => s + diffOf(byId.get(r.pid)).xp, 0);
+    const v = levelInfo(xp);
+    const tries = rows.reduce((s, r) => s + r.tries, 0), acs = rows.reduce((s, r) => s + r.acs, 0);
+    const perDay = new Map();
+    for (const r of solved) { const k = dayKey(r.first); perDay.set(k, (perDay.get(k) || 0) + 1); }
+    const st = streaks(new Set(perDay.keys()));
+    const yearAgo = Date.now() - 365 * 864e5;
+    const inYear = solved.filter((r) => r.first >= yearAgo).length;
+    // 티어 분포
+    const tierRows = DIFFS.map((d) => {
+      const all = db.problems.filter((p) => diffOf(p).k === d.k).length;
+      const got = solved.filter((r) => diffOf(byId.get(r.pid)).k === d.k).length;
+      return `<tr><td>${diffLabel(d)}</td><td class="n">${got}</td><td class="n sub">/ ${all}</td><td class="barc"><div class="pbar"><i class="${d.c}" style="width:${all ? (got / all) * 100 : 0}%"></i></div></td><td class="n">${got * d.xp} XP</td></tr>`;
+    }).join('');
+    // 분야 분포(대분류 → 소분류)
+    const cnt = new Map();
+    for (const r of solved) for (const t of byId.get(r.pid).tags) cnt.set(t, (cnt.get(t) || 0) + 1);
+    const majors = Object.keys(TX.TAXO);
+    const maxSub = Math.max(1, ...[...cnt].filter(([t]) => !TX.isMajor(t)).map(([, n]) => n));
+    const fieldHtml = majors.map((M) => {
+      const subs = TX.TAXO[M].map((t) => [t, cnt.get(t) || 0]);
+      return `<div class="fld"><div class="fldh"><b>${esc(M)}</b><span class="sub">${cnt.get(M) || 0}문제</span></div>
+        ${subs.map(([t, n]) => `<div class="fldr"><button type="button" class="tag" data-tag="${esc(t)}">${esc(t)}</button><div class="pbar"><i style="width:${(n / maxSub) * 100}%"></i></div><span class="n">${n}</span></div>`).join('')}</div>`;
+    }).join('');
+    const pidLink = (r) => { const p = byId.get(r.pid); const d = diffOf(p); return `<a class="pidl ${r.first != null ? 'okl' : 'nol'}" href="#p-${p.id}" title="${esc(p.title)} · ${d.name}${r.first != null ? ' · ' + dayKey(r.first) + ' 해결' : ' · 시도 ' + r.tries + '회'}"><span class="dot ${d.c}"></span>${p.id}</a>`; };
+    view.innerHTML = `
+      <div class="uhead">
+        <div><h1>${esc(name)}${isMe && ON.on ? ' <span class="badge AC">나</span>' : ''}</h1>
+          <p class="sub">${ON.on ? (rank ? `랭킹 ${rank}위 · ` : '') : '이 브라우저의 기록 · '}Lv ${v.L} · ${xp} XP</p></div>
+        ${isMe && ON.on ? '<a class="btn ghost" href="#login">계정 설정</a>' : ''}
+      </div>
+      <div class="ustats">
+        <div><b>${solved.length}</b><span>맞은 문제</span></div>
+        <div><b>${failed.length}</b><span>시도했지만 못 푼 문제</span></div>
+        <div><b>${tries}</b><span>제출</span></div>
+        <div><b>${tries ? Math.round((acs / tries) * 1000) / 10 : 0}%</b><span>정답 비율</span></div>
+        <div><b>${st.cur}일</b><span>현재 연속 해결</span></div>
+        <div><b>${st.best}일</b><span>최장 연속 해결</span></div>
+      </div>
+      <div class="xpbar big" title="다음 레벨까지 ${v.hi - v.xp} XP"><i style="width:${Math.round(v.frac * 100)}%"></i></div>
+      <h2>문제 해결 달력 <span class="sub">최근 1년 ${inYear}문제</span></h2>
+      ${grassHtml(perDay)}
+      <div class="ucols">
+        <section><h2>티어별</h2><div class="scroll"><table class="tiers"><tbody>${tierRows}</tbody></table></div></section>
+        <section><h2>분야별</h2><div class="fields">${fieldHtml}</div></section>
+      </div>
+      <h2>맞은 문제 <span class="sub">${solved.length}</span></h2>
+      <div class="pids">${solved.map(pidLink).join('') || '<p class="sub">아직 없습니다.</p>'}</div>
+      <h2>시도했지만 맞지 못한 문제 <span class="sub">${failed.length}</span></h2>
+      <div class="pids">${failed.map(pidLink).join('') || '<p class="sub">없습니다.</p>'}</div>`;
+    const g = view.querySelector('.grass'); if (g) g.scrollLeft = g.scrollWidth; // 좁은 화면에서는 최근 날짜부터 보이게
+  }
+
   document.addEventListener('keydown', (e) => { if (viewKeys) viewKeys(e); });
   function route() {
     viewKeys = null;
@@ -1503,11 +1628,12 @@
     const canEdit = !ON.on || ON.admin;
     document.body.classList.toggle('noadm', !canEdit);
     document.body.classList.toggle('online', ON.on);
-    const nav = h === 'rank' ? 'rank' : h === 'login' || h === 'signup' ? 'login' : h === 'wrong' ? 'wrong' : h.startsWith('status') ? 'status' : h === 'new' || h.startsWith('edit') ? 'new' : h === 'data' ? 'data' : 'problems';
+    const nav = h === 'rank' || h.startsWith('user-') ? 'rank' : h === 'login' || h === 'signup' ? 'login' : h === 'wrong' ? 'wrong' : h.startsWith('status') ? 'status' : h === 'new' || h.startsWith('edit') ? 'new' : h === 'data' ? 'data' : 'problems';
     document.querySelectorAll('nav a').forEach((a) => a.classList.toggle('on', a.dataset.nav === nav));
     if (!canEdit && (h === 'new' || h === 'data' || /^edit-/.test(h))) { view.innerHTML = '<h1>관리자 전용</h1><p class="sub">문제 만들기·수정·데이터는 관리자만 쓸 수 있습니다.</p>'; return; }
     if (h === 'login' || h === 'signup') viewLogin();
     else if (h === 'rank') viewRank();
+    else if ((m = h.match(/^user-([\w-]+)$/))) viewUser(m[1]);
     else if ((m = h.match(/^p-(\d+)$/))) viewProblem(m[1]);
     else if ((m = h.match(/^status(?:-(\d+))?$/))) viewStatus(m[1]);
     else if (h === 'new') viewEdit(null);
