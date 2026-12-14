@@ -1188,7 +1188,7 @@
       <p class="sub">문제와 제출 기록은 이 브라우저의 저장소에만 있습니다. 다른 기기로 옮기거나 백업하려면 내보내기 하세요.</p>
       <h2>내보내기</h2>
       <div class="row"><button class="btn" id="copy" type="button">JSON 복사</button><button class="btn ghost" id="dl" type="button">파일로 저장</button>
-        <button class="btn ghost" id="copyP" type="button">문제만 복사</button><span id="cmsg" class="ok" aria-live="polite"></span></div>
+        <button class="btn ghost" id="copyP" type="button">문제만 복사</button><button class="btn ghost" id="copyS" type="button" title="온라인 사이트의 데이터 화면에서 내 기록으로 가져올 때 씁니다">풀이 기록만 복사</button><span id="cmsg" class="ok" aria-live="polite"></span></div>
       <h2>가져오기</h2>
       <p class="sub">이 화면에서 내보낸 JSON, 또는 <code>{"problems":[...]}</code>나 문제 배열을 붙여 넣거나 파일을 고르세요.</p>
       <div class="row" style="margin-bottom:10px"><input type="file" id="file" accept=".json,application/json"></div>
@@ -1207,6 +1207,7 @@
     };
     $('copy').addEventListener('click', () => copy(json));
     $('copyP').addEventListener('click', () => copy(JSON.stringify({ problems: db.problems }, null, 2)));
+    $('copyS').addEventListener('click', () => { const ids = new Set(db.submissions.map((x) => x.pid)); copy(JSON.stringify({ problems: db.problems.filter((p) => ids.has(p.id)).map((p) => ({ id: p.id, title: p.title })), submissions: db.submissions })); });
     $('dl').addEventListener('click', () => {
       try {
         const a = document.createElement('a');
@@ -1443,8 +1444,45 @@
       <div class="row"><input type="file" id="file" accept=".json,application/json">${packs.length ? `<button class="btn ghost" id="packs" type="button">이 사이트에 들어 있는 팩 ${packs.length}개 올리기</button>` : ''}</div>
       <p id="pmsg" class="sub" aria-live="polite"></p>
       <h2>문제 내보내기</h2>
-      <div class="row"><button class="btn ghost" id="exp" type="button">정답 포함 JSON 복사</button><span id="emsg" class="ok"></span></div>`;
+      <div class="row"><button class="btn ghost" id="exp" type="button">정답 포함 JSON 복사</button><span id="emsg" class="ok"></span></div>
+      <h2>내 풀이 기록 가져오기 (로컬 버전에서)</h2>
+      <p class="sub">로컬 버전(아티팩트)의 <b>데이터 → JSON 복사</b>로 복사한 내용을 아래에 붙여 넣거나, <b>파일로 저장</b>한 파일을 고르세요. 문제는 <b>제목</b>으로 맞춰 지금 로그인한 계정의 기록으로 옮깁니다. 같은 기록을 두 번 가져와도 겹치지 않습니다.</p>
+      <textarea id="imptxt" rows="4" placeholder='{"version":1, "problems":[…], "submissions":[…]}' style="width:100%"></textarea>
+      <div class="row"><button class="btn pri" id="impgo" type="button">붙여 넣은 기록 가져오기</button><input type="file" id="impfile" accept=".json,application/json"></div>
+      <p id="imsg" class="sub" aria-live="polite"></p>`;
     const pmsg = document.getElementById('pmsg');
+    const imsg = document.getElementById('imsg');
+    async function importSubs(text) {
+      const j = JSON.parse(text);
+      if (!Array.isArray(j.submissions) || !Array.isArray(j.problems)) throw new Error('submissions·problems가 든 로컬 데이터(JSON 복사 결과)가 아닙니다.');
+      const title = new Map(j.problems.map((p) => [Number(p.id), p.title]));
+      const server = new Map(db.problems.map((p) => [p.title, p.id]));
+      const have = new Set(db.submissions.map((x) => x.pid + '@' + x.at));
+      const ok = new Set(['AC', 'WA', 'SIGFIG', 'FORMAT']);
+      let miss = 0, dup = 0;
+      const rows = [];
+      for (const x of j.submissions) {
+        if (x.part != null || !ok.has(x.verdict)) continue;
+        const pid = server.get(title.get(Number(x.pid)));
+        if (pid == null) { miss++; continue; }
+        const at = Number(x.at) || Date.now();
+        if (have.has(pid + '@' + at)) { dup++; continue; }
+        have.add(pid + '@' + at);
+        rows.push({ user_id: ON.user.id, problem_id: pid, answer: x.answer ?? '', verdict: x.verdict, parts: Array.isArray(x.parts) ? x.parts.map((v) => (typeof v === 'string' ? v : v && v.verdict)) : null, created_at: new Date(at).toISOString() });
+      }
+      for (let i = 0; i < rows.length; i += 500) {
+        const { error } = await sb.from('submissions').insert(rows.slice(i, i + 500));
+        if (error) throw error;
+        imsg.textContent = `가져오는 중… ${Math.min(i + 500, rows.length)}/${rows.length}`;
+      }
+      await loadMe(); await refreshStats(); drawMe();
+      const solved = new Set(rows.filter((r) => r.verdict === 'AC').map((r) => r.problem_id)).size;
+      imsg.className = 'ok';
+      imsg.textContent = `제출 ${rows.length}건을 가져왔습니다(맞힌 문제 ${solved}개).${dup ? ` 이미 있던 ${dup}건은 건너뛰었습니다.` : ''}${miss ? ` 서버에 같은 제목의 문제가 없어 ${miss}건은 옮기지 못했습니다.` : ''}`;
+    }
+    const runImp = (t) => { imsg.className = 'sub'; importSubs(t).catch((e) => { imsg.className = 'err'; imsg.textContent = '실패: ' + (e.message || e); }); };
+    document.getElementById('impgo').onclick = () => runImp(document.getElementById('imptxt').value);
+    document.getElementById('impfile').onchange = async (e) => { const f = e.target.files[0]; if (f) runImp(await f.text()); };
     async function upload(list) {
       let done = 0;
       const items = list.map((raw) => {

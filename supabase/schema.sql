@@ -125,3 +125,9 @@ language sql stable security definer set search_path = public as $$
   from public.submissions where user_id = uid group by problem_id;
 $$;
 grant execute on function public.user_solved(uuid) to anon, authenticated;
+
+-- 관리자는 자기 계정으로 예전(로컬 버전) 풀이 기록을 가져올 수 있다
+drop policy if exists "submissions: 관리자 본인 기록 가져오기" on public.submissions;
+create policy "submissions: 관리자 본인 기록 가져오기" on public.submissions for insert to authenticated with check ((select auth.uid()) = user_id and public.is_admin());
+grant insert on public.submissions to authenticated;
+grant usage, select on sequence public.submissions_id_seq to authenticated;
