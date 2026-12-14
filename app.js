@@ -1346,7 +1346,7 @@
   function authHtml() {
     if (!ON.on) return '';
     if (!ON.user) return '<a class="btn ghost authb" href="#login">로그인</a>';
-    return `<a class="authb nick" href="${ON.profile ? '#user-' + ON.user.id : '#login'}" title="${ON.profile ? '마이페이지' : '내 계정'}">${ON.profile ? esc(ON.profile.nickname) : '닉네임 정하기'}${ON.admin ? ' <span class="setb main">관리자</span>' : ''}</a>`;
+    return `<a class="authb nick" href="${ON.profile ? '#user-' + ON.user.id : '#login'}" title="${ON.profile ? '마이페이지' : '내 계정'}">${ON.profile ? esc(ON.profile.nickname) : '닉네임 정하기'}${ON.admin ? '<span class="admtag">(관리자)</span>' : ''}</a>`;
   }
 
   function viewLogin() {
@@ -1430,7 +1430,7 @@
       <h1>랭킹</h1>
       <p class="sub">처음 맞힌 문제의 티어 XP 합으로 순위를 매깁니다. 같으면 푼 문제 수, 그다음 가입 순서.</p>
       <div class="scroll"><table><thead><tr><th class="n">순위</th><th>닉네임</th><th class="n">Lv</th><th class="n">XP</th><th class="n">푼 문제</th></tr></thead><tbody>
-      ${(data || []).map((r, i) => `<tr class="${r.user_id === me ? 'solved' : ''}"><td class="n">${i + 1}</td><td><a href="#user-${r.user_id}">${esc(r.nickname)}</a>${admins.has(r.user_id) ? ' <span class="setb main">관리자</span>' : ''}${r.user_id === me ? ' <span class="badge AC">나</span>' : ''}</td><td class="n">${levelInfo(r.xp).L}</td><td class="n">${r.xp}</td><td class="n">${r.solved}</td></tr>`).join('')}
+      ${(data || []).map((r, i) => `<tr class="${r.user_id === me ? 'solved' : ''}"><td class="n">${i + 1}</td><td><a href="#user-${r.user_id}">${esc(r.nickname)}</a>${admins.has(r.user_id) ? '<span class="admtag">(관리자)</span>' : ''}${r.user_id === me ? ' <span class="badge AC">나</span>' : ''}</td><td class="n">${levelInfo(r.xp).L}</td><td class="n">${r.xp}</td><td class="n">${r.solved}</td></tr>`).join('')}
       </tbody></table></div>`;
   }
 
@@ -1632,7 +1632,7 @@
     const pidLink = (r) => { const p = byId.get(r.pid); const d = diffOf(p); return `<a class="pidl ${r.first != null ? 'okl' : 'nol'}" href="#p-${p.id}" title="${esc(p.title)} · ${d.name}${r.first != null ? ' · ' + dayKey(r.first) + ' 해결' : ' · 시도 ' + r.tries + '회'}"><span class="dot ${d.c}"></span>${p.id}</a>`; };
     view.innerHTML = `
       <div class="uhead">
-        <div><h1>${esc(name)}${isAdm ? ' <span class="setb main">관리자</span>' : ''}${isMe && ON.on ? ' <span class="badge AC">나</span>' : ''}</h1>
+        <div><h1>${esc(name)}${isAdm ? '<span class="admtag">(관리자)</span>' : ''}${isMe && ON.on ? ' <span class="badge AC">나</span>' : ''}</h1>
           <p class="sub">${ON.on ? (rank ? `랭킹 ${rank}위 · ` : '') : '이 브라우저의 기록 · '}Lv ${v.L} · ${xp} XP</p></div>
         ${isMe && ON.on ? '<a class="btn ghost" href="#login">계정 설정</a>' : ''}
       </div>

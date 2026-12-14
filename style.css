@@ -325,3 +325,4 @@ table.tiers td{padding:6px 8px;border-bottom:1px solid var(--rule)}
 .pidl.okl{color:var(--ac)}.pidl.nol{color:var(--wa)}
 .pidl .dot{width:8px;height:8px;border-radius:50%;display:inline-block}
 a.me{cursor:pointer}
+.admtag{color:var(--mute);font-weight:500;font-size:.85em;margin-left:1px}
