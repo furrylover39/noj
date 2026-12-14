@@ -1399,13 +1399,42 @@
       </form>`;
     const msg = document.getElementById('msg');
     const vals = () => ({ email: document.getElementById('em').value.trim(), password: document.getElementById('pw').value });
+    // 메일 링크가 안 눌릴 때(스팸함 등): 메일의 인증 코드로 확인
+    function otpBox(email) {
+      if (document.getElementById('otpf')) return;
+      const f = document.createElement('form');
+      f.id = 'otpf'; f.className = 'form'; f.noValidate = true; f.style.maxWidth = '420px';
+      f.innerHTML = `<h2>인증 코드로 확인</h2>
+        <p class="sub">${esc(email)} 로 온 메일에 적힌 숫자 코드를 넣으세요. 메일이 안 보이면 스팸함도 확인하세요.</p>
+        <div class="field"><label for="otp">인증 코드</label><input type="text" id="otp" inputmode="numeric" autocomplete="one-time-code" maxlength="10"></div>
+        <p id="omsg" class="err" aria-live="polite"></p>
+        <div class="row"><button class="btn pri" type="submit">인증하기</button><button class="btn ghost" type="button" id="resend">메일 다시 보내기</button></div>`;
+      document.getElementById('lf').after(f);
+      const om = document.getElementById('omsg');
+      f.onsubmit = async (e) => {
+        e.preventDefault();
+        const token = document.getElementById('otp').value.replace(/\s/g, '');
+        if (!/^\d{6,10}$/.test(token)) { om.className = 'err'; om.textContent = '메일에 적힌 숫자 코드를 넣으세요.'; return; }
+        const { error } = await sb.auth.verifyOtp({ email, token, type: 'email' });
+        if (error) { om.className = 'err'; om.textContent = /expired|invalid/i.test(error.message) ? '코드가 맞지 않거나 만료되었습니다. 메일 다시 보내기를 누르세요.' : error.message; return; }
+        om.className = 'ok'; om.textContent = '인증되었습니다. 닉네임을 정하세요.';
+      };
+      document.getElementById('resend').onclick = async () => {
+        const { error } = await sb.auth.resend({ type: 'signup', email, options: { emailRedirectTo: location.origin + location.pathname + '#login' } });
+        om.className = error ? 'err' : 'ok';
+        om.textContent = error ? (/rate limit|seconds/i.test(error.message) ? '잠시 뒤 다시 누르세요(발송 간격 제한).' : error.message) : '메일을 다시 보냈습니다.';
+      };
+    }
     document.getElementById('lf').onsubmit = async (e) => {
       e.preventDefault();
       msg.className = 'err'; msg.textContent = '';
       const v = vals();
       if (!up) {
         const { error } = await sb.auth.signInWithPassword(v);
-        if (error) msg.textContent = /invalid/i.test(error.message) ? '이메일 또는 비밀번호가 맞지 않습니다.' : /confirm/i.test(error.message) ? '가입 확인 메일의 링크를 먼저 눌러 주세요.' : error.message;
+        if (error) {
+          msg.textContent = /invalid/i.test(error.message) ? '이메일 또는 비밀번호가 맞지 않습니다.' : /confirm/i.test(error.message) ? '아직 이메일 인증 전입니다. 메일의 링크를 누르거나, 메일에 적힌 인증 코드를 아래에 넣으세요.' : error.message;
+          if (/confirm/i.test(error.message)) otpBox(v.email);
+        }
         return;
       }
       if (!/^\S+@\S+\.\S+$/.test(v.email)) { msg.textContent = '이메일 형식을 확인하세요.'; return; }
@@ -1419,7 +1448,8 @@
         return;
       }
       msg.className = 'ok';
-      msg.textContent = data.session ? '가입했습니다. 닉네임을 정하세요.' : '확인 메일을 보냈습니다. 메일의 링크를 누른 뒤 로그인하세요.';
+      msg.textContent = data.session ? '가입했습니다. 닉네임을 정하세요.' : '확인 메일을 보냈습니다. 메일의 링크를 누르거나, 메일에 적힌 인증 코드를 아래에 넣으세요.';
+      if (!data.session) otpBox(v.email);
     };
   }
 
