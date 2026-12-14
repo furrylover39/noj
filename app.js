@@ -1374,28 +1374,43 @@
       };
       return;
     }
-    view.innerHTML = `
+    const up = location.hash === '#signup';
+    view.innerHTML = up ? `
+      <h1>회원가입</h1>
+      <p class="sub">이메일 확인 후 로그인하면 닉네임을 정할 수 있습니다.</p>
+      <form class="form" id="lf" novalidate style="max-width:420px">
+        <div class="field"><label for="em">이메일</label><input type="email" id="em" autocomplete="email" required></div>
+        <div class="field"><label for="pw">비밀번호 (6자 이상)</label><input type="password" id="pw" autocomplete="new-password" minlength="6" required></div>
+        <div class="field"><label for="pw2">비밀번호 확인</label><input type="password" id="pw2" autocomplete="new-password" minlength="6" required></div>
+        <p id="msg" class="err" aria-live="polite"></p>
+        <div class="row"><button class="btn pri" type="submit">가입하기</button></div>
+        <p class="sub">이미 계정이 있나요? <a href="#login">로그인</a></p>
+      </form>` : `
       <h1>로그인</h1>
       <p class="sub">문제는 로그인 없이도 볼 수 있습니다. 제출·XP·랭킹에는 로그인이 필요합니다.</p>
       <form class="form" id="lf" novalidate style="max-width:420px">
         <div class="field"><label for="em">이메일</label><input type="email" id="em" autocomplete="email" required></div>
-        <div class="field"><label for="pw">비밀번호 (6자 이상)</label><input type="password" id="pw" autocomplete="current-password" minlength="6" required></div>
+        <div class="field"><label for="pw">비밀번호</label><input type="password" id="pw" autocomplete="current-password" required></div>
         <p id="msg" class="err" aria-live="polite"></p>
-        <div class="row"><button class="btn pri" type="submit">로그인</button><button class="btn ghost" type="button" id="su">회원가입</button></div>
+        <div class="row"><button class="btn pri" type="submit">로그인</button></div>
+        <p class="sub">계정이 없나요? <a href="#signup">회원가입</a></p>
       </form>`;
     const msg = document.getElementById('msg');
     const vals = () => ({ email: document.getElementById('em').value.trim(), password: document.getElementById('pw').value });
     document.getElementById('lf').onsubmit = async (e) => {
       e.preventDefault();
-      msg.textContent = '';
-      const { error } = await sb.auth.signInWithPassword(vals());
-      if (error) msg.textContent = /invalid/i.test(error.message) ? '이메일 또는 비밀번호가 맞지 않습니다.' : /confirm/i.test(error.message) ? '가입 확인 메일의 링크를 먼저 눌러 주세요.' : error.message;
-    };
-    document.getElementById('su').onclick = async () => {
+      msg.className = 'err'; msg.textContent = '';
       const v = vals();
-      if (!v.email || v.password.length < 6) { msg.textContent = '이메일과 6자 이상 비밀번호를 넣으세요.'; return; }
+      if (!up) {
+        const { error } = await sb.auth.signInWithPassword(v);
+        if (error) msg.textContent = /invalid/i.test(error.message) ? '이메일 또는 비밀번호가 맞지 않습니다.' : /confirm/i.test(error.message) ? '가입 확인 메일의 링크를 먼저 눌러 주세요.' : error.message;
+        return;
+      }
+      if (!/^\S+@\S+\.\S+$/.test(v.email)) { msg.textContent = '이메일 형식을 확인하세요.'; return; }
+      if (v.password.length < 6) { msg.textContent = '비밀번호는 6자 이상으로 정하세요.'; return; }
+      if (v.password !== document.getElementById('pw2').value) { msg.textContent = '비밀번호 확인이 일치하지 않습니다.'; return; }
       const { data, error } = await sb.auth.signUp({ ...v, options: { emailRedirectTo: location.origin + location.pathname + '#login' } });
-      if (error) { msg.textContent = error.message; return; }
+      if (error) { msg.textContent = /already|registered/i.test(error.message) ? '이미 가입된 이메일입니다. 로그인하세요.' : error.message; return; }
       msg.className = 'ok';
       msg.textContent = data.session ? '가입했습니다. 닉네임을 정하세요.' : '확인 메일을 보냈습니다. 메일의 링크를 누른 뒤 로그인하세요.';
     };
@@ -1488,10 +1503,10 @@
     const canEdit = !ON.on || ON.admin;
     document.body.classList.toggle('noadm', !canEdit);
     document.body.classList.toggle('online', ON.on);
-    const nav = h === 'rank' ? 'rank' : h === 'login' ? 'login' : h === 'wrong' ? 'wrong' : h.startsWith('status') ? 'status' : h === 'new' || h.startsWith('edit') ? 'new' : h === 'data' ? 'data' : 'problems';
+    const nav = h === 'rank' ? 'rank' : h === 'login' || h === 'signup' ? 'login' : h === 'wrong' ? 'wrong' : h.startsWith('status') ? 'status' : h === 'new' || h.startsWith('edit') ? 'new' : h === 'data' ? 'data' : 'problems';
     document.querySelectorAll('nav a').forEach((a) => a.classList.toggle('on', a.dataset.nav === nav));
     if (!canEdit && (h === 'new' || h === 'data' || /^edit-/.test(h))) { view.innerHTML = '<h1>관리자 전용</h1><p class="sub">문제 만들기·수정·데이터는 관리자만 쓸 수 있습니다.</p>'; return; }
-    if (h === 'login') viewLogin();
+    if (h === 'login' || h === 'signup') viewLogin();
     else if (h === 'rank') viewRank();
     else if ((m = h.match(/^p-(\d+)$/))) viewProblem(m[1]);
     else if ((m = h.match(/^status(?:-(\d+))?$/))) viewStatus(m[1]);
