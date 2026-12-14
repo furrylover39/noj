@@ -357,3 +357,22 @@ a.me{cursor:pointer}
   border-radius:20px;padding:8px 14px;font:600 14px/1 var(--sans);box-shadow:0 2px 8px #0003;cursor:pointer}
 @media(max-width:600px){.mkb-in{padding:4px 4px 6px}.mkb-keys{gap:3px}.mkb .key{min-height:42px;font-size:16px}
   .mkb-pt{gap:2px}.mkb-pt .key{min-height:28px;font-size:10px}.mkb-tab{padding:8px 10px}}
+
+/* 게시판 */
+.bdbar{justify-content:space-between;margin:12px 0}
+.bdbar .pager{margin:0;justify-content:flex-start}
+table.board td{vertical-align:middle}
+table.board tr.notice{background:light-dark(#f3f8ff,#17202b)}
+table.board tr.notice a{font-weight:700}
+.kindb{display:inline-block;min-width:30px;padding:1px 6px;border:1px solid var(--rule);border-radius:10px;font-size:12px;color:var(--mute);text-align:center}
+.cmtn{color:var(--wa);font-weight:700;font-size:13px}
+.postbody{margin:14px 0 18px;line-height:1.75;word-break:break-word;white-space:normal}
+.cmts{margin:8px 0 14px}
+.cmt{border-top:1px solid var(--rule);padding:10px 0;line-height:1.6;word-break:break-word}
+.cmt .sub{margin:0 0 4px}
+.cform textarea{min-height:72px}
+.pform{display:flex;flex-direction:column;gap:10px;max-width:760px}
+.pform input{background:var(--card);border:1px solid var(--rule);border-radius:4px;padding:8px 10px;font-size:16px}
+.chk{display:inline-flex;align-items:center;gap:6px;font-size:14px;color:var(--mute)}
+.msg{font-size:14px;color:var(--mute)}
+button.link{background:none;border:0;padding:0;color:var(--blue);cursor:pointer;font-size:inherit;text-decoration:underline}

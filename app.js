@@ -1693,6 +1693,161 @@
     const g = view.querySelector('.grass'); if (g) g.scrollLeft = g.scrollWidth; // 좁은 화면에서는 최근 날짜부터 보이게
   }
 
+
+  /* ───────── 게시판: 자유 글·건의, 잠금글(글쓴이+관리자), 관리자 공지 ───────── */
+  const BOARD = { kind: '', page: 0, per: 20 };
+  const BKIND = { free: '자유', ask: '건의' };
+  const nl2br = (s) => esc(s).replace(/\n/g, '<br>');
+  const when = (t) => {
+    const d = new Date(t), now = Date.now(), gap = now - d.getTime();
+    if (gap < 6e4) return '방금';
+    if (gap < 36e5) return Math.floor(gap / 6e4) + '분 전';
+    if (gap < 864e5 && d.getDate() === new Date().getDate()) return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
+    return dayKey(d.getTime());
+  };
+  const canWrite = () => ON.user && ON.profile;
+  const armBtn = (btn, label, fn) => btn.addEventListener('click', () => {
+    if (!btn.dataset.armed) { btn.dataset.armed = '1'; btn.textContent = '한 번 더 누르면 삭제'; return; }
+    delete btn.dataset.armed; btn.textContent = label; fn();
+  });
+  function boardGuard(title) {
+    if (!ON.on) { view.innerHTML = `<h1>${title}</h1><p class="sub">게시판은 온라인(로그인) 버전에서만 쓸 수 있습니다. 이 주소는 로컬 모드입니다.</p>`; return false; }
+    return true;
+  }
+
+  async function viewBoard() {
+    if (!boardGuard('게시판')) return;
+    const tabs = [['', '전체'], ['free', '자유'], ['ask', '건의']].map(([k, n]) =>
+      `<button type="button" class="pg ${BOARD.kind === k ? 'on' : ''}" data-k="${k}">${n}</button>`).join('');
+    view.innerHTML = `<h1>게시판</h1>
+      <p class="sub">자유롭게 글을 쓰거나 관리자에게 건의할 수 있습니다. 글을 쓸 때 <b>잠금</b>을 걸면 글쓴이와 관리자만 볼 수 있습니다.</p>
+      <div class="row bdbar"><nav class="pager" aria-label="분류">${tabs}</nav>
+        ${canWrite() ? '<a class="btn pri" href="#board-new">글쓰기</a>' : `<a class="btn ghost" href="#login">${ON.user ? '닉네임 정하기' : '로그인'} 후 글쓰기</a>`}</div>
+      <div id="blist"><p class="sub">불러오는 중…</p></div>`;
+    view.querySelectorAll('.bdbar .pg').forEach((b) => { b.onclick = () => { BOARD.kind = b.dataset.k; BOARD.page = 0; viewBoard(); }; });
+    const here = location.hash;
+    const kind = BOARD.kind || null;
+    const [{ data, error }, { data: cnt }] = await Promise.all([
+      sb.rpc('board_list', { kind_in: kind, lim: BOARD.per, off: BOARD.page * BOARD.per }),
+      sb.rpc('board_count', { kind_in: kind }),
+    ]);
+    if (location.hash !== here) return;
+    const box = document.getElementById('blist');
+    if (!box) return;
+    if (error) { box.innerHTML = `<p class="err">${esc(error.message)}</p>`; return; }
+    const rows = data || [];
+    if (!rows.length) { box.innerHTML = '<p class="sub">아직 글이 없습니다. 첫 글을 남겨 보세요.</p>'; return; }
+    const pages = Math.max(1, Math.ceil((cnt || rows.length) / BOARD.per));
+    box.innerHTML = `<div class="scroll"><table class="board"><thead><tr>
+        <th class="n">번호</th><th>제목</th><th>글쓴이</th><th class="n hide-s">날짜</th></tr></thead><tbody>
+      ${rows.map((r) => `<tr class="${r.notice ? 'notice' : ''}">
+        <td class="n">${r.notice ? '<span class="badge AC">공지</span>' : r.id}</td>
+        <td><span class="kindb">${BKIND[r.kind] || ''}</span> <a href="#board-${r.id}">${r.locked ? '🔒 ' : ''}${esc(r.title)}</a>${r.comments ? ` <span class="cmtn">[${r.comments}]</span>` : ''}</td>
+        <td>${r.nickname ? `<a href="#user-${r.author}">${esc(r.nickname)}</a>` : '(탈퇴)'}</td>
+        <td class="n hide-s">${when(r.created_at)}</td></tr>`).join('')}
+      </tbody></table></div>
+      ${pages > 1 ? `<nav class="pager" id="bpg" aria-label="쪽">${Array.from({ length: pages }, (_, i) =>
+        `<button type="button" class="pg ${i === BOARD.page ? 'on' : ''}" data-pg="${i}">${i + 1}</button>`).join('')}</nav>` : ''}`;
+    box.querySelectorAll('#bpg .pg').forEach((b) => { b.onclick = () => { BOARD.page = +b.dataset.pg; viewBoard(); }; });
+  }
+
+  async function viewPost(id) {
+    if (!boardGuard('글')) return;
+    view.innerHTML = '<p class="sub">불러오는 중…</p>';
+    const here = location.hash;
+    const [{ data: p, error }, { data: cs }] = await Promise.all([
+      sb.from('posts').select('id, author, kind, title, body, locked, notice, created_at, updated_at, profiles(nickname)').eq('id', id).maybeSingle(),
+      sb.from('comments').select('id, author, body, created_at, profiles(nickname)').eq('post_id', id).order('id'),
+    ]);
+    if (location.hash !== here) return;
+    if (error) { view.innerHTML = `<h1>글</h1><p class="err">${esc(error.message)}</p>`; return; }
+    if (!p) { view.innerHTML = '<h1>글</h1><p class="sub">없는 글이거나, 글쓴이와 관리자만 볼 수 있는 잠금글입니다. <a href="#board">목록으로</a></p>'; return; }
+    const mine = ON.user && ON.user.id === p.author;
+    const nick = (x) => (x && x.profiles && x.profiles.nickname) || '(탈퇴)';
+    view.innerHTML = `
+      <h1>${p.notice ? '<span class="badge AC">공지</span> ' : ''}${p.locked ? '🔒 ' : ''}${esc(p.title)}</h1>
+      <p class="sub"><span class="kindb">${BKIND[p.kind] || ''}</span> <a href="#user-${p.author}">${esc(nick(p))}</a> · ${when(p.created_at)}${p.updated_at && p.updated_at !== p.created_at ? ' (수정됨)' : ''}${p.locked ? ' · 글쓴이와 관리자만 볼 수 있습니다' : ''}</p>
+      <div class="postbody">${nl2br(p.body)}</div>
+      <div class="row">
+        <a class="btn ghost" href="#board">목록</a>
+        ${mine || ON.admin ? `<a class="btn ghost" href="#board-edit-${p.id}">수정</a><button class="btn ghost" id="bdel" type="button">삭제</button>` : ''}
+      </div>
+      <h2>댓글 <span class="sub">${(cs || []).length}</span></h2>
+      <div class="cmts">${(cs || []).map((c) => `<div class="cmt"><p class="sub"><a href="#user-${c.author}">${esc(nick(c))}</a> · ${when(c.created_at)}${ON.user && (ON.user.id === c.author || ON.admin) ? ` · <button type="button" class="link cdel" data-id="${c.id}">삭제</button>` : ''}</p><div>${nl2br(c.body)}</div></div>`).join('') || '<p class="sub">아직 댓글이 없습니다.</p>'}</div>
+      ${canWrite() ? `<form id="cform" class="cform"><textarea id="cbody" rows="3" placeholder="댓글 쓰기" maxlength="5000"></textarea>
+        <div class="row"><button class="btn pri" type="submit">댓글 남기기</button><span class="msg" id="cmsg"></span></div></form>`
+      : `<p class="sub"><a href="#login">${ON.user ? '닉네임을 정하면' : '로그인하면'}</a> 댓글을 쓸 수 있습니다.</p>`}`;
+    const del = document.getElementById('bdel');
+    if (del) armBtn(del, '삭제', async () => {
+      const { error: e } = await sb.from('posts').delete().eq('id', p.id);
+      if (e) { del.textContent = '삭제 실패: ' + e.message; return; }
+      location.hash = 'board';
+    });
+    view.querySelectorAll('.cdel').forEach((b) => { b.onclick = async () => {
+      const { error: e } = await sb.from('comments').delete().eq('id', b.dataset.id);
+      if (e) { b.textContent = '실패: ' + e.message; return; }
+      viewPost(id);
+    }; });
+    const f = document.getElementById('cform');
+    if (f) f.onsubmit = async (e) => {
+      e.preventDefault();
+      const body = document.getElementById('cbody').value.trim();
+      const msg = document.getElementById('cmsg');
+      if (!body) { msg.textContent = '내용을 적어 주세요.'; return; }
+      msg.textContent = '남기는 중…';
+      const { error: er } = await sb.from('comments').insert({ post_id: +id, author: ON.user.id, body });
+      if (er) { msg.textContent = '실패: ' + er.message; return; }
+      viewPost(id);
+    };
+  }
+
+  async function viewPostEdit(id) {
+    if (!boardGuard('글쓰기')) return;
+    if (!canWrite()) { location.hash = 'login'; return; }
+    let p = null;
+    if (id) {
+      view.innerHTML = '<p class="sub">불러오는 중…</p>';
+      const { data, error } = await sb.from('posts').select('id, author, kind, title, body, locked, notice').eq('id', id).maybeSingle();
+      if (error || !data) { view.innerHTML = `<h1>수정</h1><p class="err">${esc(error ? error.message : '없는 글입니다.')}</p>`; return; }
+      p = data;
+      if (p.author !== ON.user.id && !ON.admin) { view.innerHTML = '<h1>수정</h1><p class="sub">내가 쓴 글만 고칠 수 있습니다.</p>'; return; }
+    }
+    view.innerHTML = `<h1>${p ? '글 수정' : '글쓰기'}</h1>
+      <form id="pform" class="pform">
+        <div class="row">
+          <label>분류 <select id="pkind">
+            <option value="free"${p && p.kind === 'free' ? ' selected' : ''}>자유</option>
+            <option value="ask"${p && p.kind === 'ask' ? ' selected' : ''}>건의</option></select></label>
+          <label class="chk"><input type="checkbox" id="plock"${p && p.locked ? ' checked' : ''}> 잠금 (글쓴이와 관리자만 보기)</label>
+          ${ON.admin ? `<label class="chk"><input type="checkbox" id="pnotice"${p && p.notice ? ' checked' : ''}> 공지로 올리기</label>` : ''}
+        </div>
+        <input id="ptitle" placeholder="제목" maxlength="120" value="${p ? esc(p.title) : ''}">
+        <textarea id="pbody" rows="12" placeholder="내용" maxlength="20000">${p ? esc(p.body) : ''}</textarea>
+        <div class="row"><button class="btn pri" type="submit">${p ? '저장' : '올리기'}</button>
+          <a class="btn ghost" href="${p ? '#board-' + p.id : '#board'}">취소</a><span class="msg" id="pmsg"></span></div>
+      </form>`;
+    document.getElementById('pform').onsubmit = async (e) => {
+      e.preventDefault();
+      const msg = document.getElementById('pmsg');
+      const notice = !!(ON.admin && document.getElementById('pnotice') && document.getElementById('pnotice').checked);
+      const row = {
+        kind: document.getElementById('pkind').value,
+        title: document.getElementById('ptitle').value.trim(),
+        body: document.getElementById('pbody').value,
+        locked: !notice && document.getElementById('plock').checked,
+        notice,
+      };
+      if (!row.title) { msg.textContent = '제목을 적어 주세요.'; return; }
+      if (notice && document.getElementById('plock').checked) msg.textContent = '공지는 잠글 수 없어 잠금을 풀었습니다. ';
+      msg.textContent += '저장하는 중…';
+      const q = p ? sb.from('posts').update(row).eq('id', p.id).select('id').maybeSingle()
+                  : sb.from('posts').insert({ ...row, author: ON.user.id }).select('id').maybeSingle();
+      const { data, error } = await q;
+      if (error) { msg.textContent = '실패: ' + error.message; return; }
+      location.hash = 'board-' + ((data && data.id) || (p && p.id));
+    };
+  }
+
   document.addEventListener('keydown', (e) => { if (viewKeys) viewKeys(e); });
   function route() {
     viewKeys = null;
@@ -1704,7 +1859,7 @@
     const canEdit = !ON.on || ON.admin;
     document.body.classList.toggle('noadm', !canEdit);
     document.body.classList.toggle('online', ON.on);
-    const nav = h === 'rank' || h.startsWith('user-') ? 'rank' : h === 'login' || h === 'signup' ? 'login' : h === 'wrong' ? 'wrong' : h.startsWith('status') ? 'status' : h === 'new' || h.startsWith('edit') ? 'new' : h === 'data' ? 'data' : 'problems';
+    const nav = h === 'rank' || h.startsWith('user-') ? 'rank' : h === 'login' || h === 'signup' ? 'login' : h === 'wrong' ? 'wrong' : h.startsWith('board') ? 'board' : h.startsWith('status') ? 'status' : h === 'new' || h.startsWith('edit') ? 'new' : h === 'data' ? 'data' : 'problems';
     document.querySelectorAll('nav a').forEach((a) => a.classList.toggle('on', a.dataset.nav === nav));
     if (!canEdit && (h === 'new' || h === 'data' || /^edit-/.test(h))) { view.innerHTML = '<h1>관리자 전용</h1><p class="sub">문제 만들기·수정·데이터는 관리자만 쓸 수 있습니다.</p>'; return; }
     if (h === 'login' || h === 'signup') viewLogin();
@@ -1716,6 +1871,10 @@
     else if ((m = h.match(/^edit-(\d+)$/))) viewEdit(m[1]);
     else if (h === 'data') (ON.on ? viewDataOnline : viewData)();
     else if (h === 'wrong') viewWrong();
+    else if (h === 'board') viewBoard();
+    else if (h === 'board-new') viewPostEdit(null);
+    else if ((m = h.match(/^board-edit-(\d+)$/))) viewPostEdit(m[1]);
+    else if ((m = h.match(/^board-(\d+)$/))) viewPost(m[1]);
     else viewList();
     window.scrollTo(0, 0);
   }
