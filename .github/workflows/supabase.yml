@@ -27,4 +27,4 @@ jobs:
       - uses: supabase/setup-cli@v1
         with: { version: latest }
       - name: 채점 함수 배포
-        run: supabase functions deploy grade --project-ref "$PROJECT_REF" --no-verify-jwt --use-api
+        run: supabase functions deploy grade --remote="$PROJECT_REF" --no-verify-jwt --use-api --yes
