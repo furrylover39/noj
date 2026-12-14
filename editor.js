@@ -1,283 +1,178 @@
 /*
- * 자연 입력 편집기(NaturalEditor)와 가상 키보드(Keypad)
+ * 수식 입력기(NaturalEditor)와 화면 아래 키보드(Keypad)
  *
- * 내부 모델: 노드 배열
- *   { t:'c', v:'H' }            글자(원소 기호는 'Cl'처럼 한 노드)
- *   { t:'sup', c:[...] }        위첨자 상자
- *   { t:'sub', c:[...] }        아래첨자 상자
- * 커서: path = [{list, index}, ...]  (바깥 프레임의 index는 그 상자의 위치)
- * 값은 선형 표기(^{...}, _{...})로 직렬화되어 채점 엔진에 전달된다.
+ * GeoGebra처럼 보이는 그대로 입력한다: 분수·지수·아래첨자·루트가 상자로 바로 그려진다.
+ * 편집 엔진은 MathLive(<math-field>, MIT)이고, 키보드는 이 사이트가 직접 그린다.
+ * 값은 채점 엔진이 읽는 선형 표기(^{…}, _{…}, ×, →, {a}/{b}, √{x})로 바꿔 넘긴다.
+ *
+ * 공개 API (app.js가 쓰는 것)
+ *   new NaturalEditor(el, { mode, label, placeholder, onChange, onEnter })
+ *   ed.getValue() / ed.setValue(str) / ed.setMode(mode) / ed.focus() / ed.mode
+ *   NaturalEditor.active, Keypad.mount(el), Keypad.sync()
  */
 (function (g) {
   'use strict';
-  const J = g.Judge;
 
-  const ser = (list) => list.map((n) => (n.t === 'c' ? n.v : (n.t === 'sup' ? '^{' : '_{') + ser(n.c) + '}')).join('');
+  const ML = g.MathfieldElement;
+  if (ML) {
+    ML.soundsDirectory = null;
+    ML.keypressSound = null;
+    ML.plonkSound = null;
+  }
+
+  /* ───────── LaTeX ↔ 선형 표기 ───────── */
+
+  const SYM = {
+    times: '×', cdot: '·', cdotp: '·', div: '÷', centerdot: '·', bullet: '·',
+    rightarrow: '→', to: '→', longrightarrow: '→', xrightarrow: '→', Rightarrow: '→',
+    rightleftharpoons: '⇌', leftrightarrows: '⇌', rightleftarrows: '⇌', leftrightarrow: '⇌', Leftrightarrow: '⇌', longleftrightarrow: '⇌', leftrightharpoons: '⇌',
+    lbrack: '[', rbrack: ']', lparen: '(', rparen: ')', minus: '-', pm: '±',
+    alpha: 'α', beta: 'β', gamma: 'γ', delta: 'δ', Delta: 'Δ', mu: 'μ', lambda: 'λ', nu: 'ν', pi: 'π', theta: 'θ', sigma: 'σ', degree: '°', circ: '°',
+    exponentialE: 'e', ' ': '',
+  };
+  const WRAP = new Set(['mathrm', 'text', 'textrm', 'operatorname', 'mathit', 'mathbf', 'mathsf', 'mathup', 'textup', 'mbox', 'boldsymbol', 'ce']);
+  const SKIP = new Set(['left', 'right', 'bigl', 'bigr', 'Bigl', 'Bigr', 'big', 'Big', 'displaystyle', 'textstyle', 'quad', 'qquad', 'mathstrut', 'limits']);
+
+  function latexToPlain(src) {
+    const s = String(src || '');
+    let i = 0;
+    const ws = () => { while (i < s.length && s[i] === ' ') i++; };
+    function name() {
+      i++; // '\'
+      if (i < s.length && !/[A-Za-z]/.test(s[i])) return s[i++];
+      let n = '';
+      while (i < s.length && /[A-Za-z]/.test(s[i])) n += s[i++];
+      return n;
+    }
+    function arg() { // { … } 또는 한 글자/명령 하나
+      ws();
+      if (s[i] === '{') { i++; const v = seq('}'); i++; return v; }
+      if (s[i] === '\\') return cmd(name());
+      return i < s.length ? s[i++] : '';
+    }
+    function opt() { ws(); if (s[i] !== '[') return null; i++; const v = seq(']'); i++; return v; }
+    function cmd(n) {
+      if (n === 'frac' || n === 'dfrac' || n === 'tfrac') {
+        const a = arg(), b = arg();
+        return /^\d+(\.\d+)?$/.test(a) && /^\d+(\.\d+)?$/.test(b) ? `${a}/${b}` : `{${a}}/{${b}}`; // 1/2 같은 분수 계수는 그대로
+      }
+      if (n === 'sqrt') { const k = opt(); const x = arg(); return k ? `{${x}}^{1/${k}}` : `√{${x}}`; }
+      if (n === 'placeholder') { opt(); arg(); return ''; }
+      if (WRAP.has(n)) return arg();
+      if (n === 'xrightarrow' || n === 'xrightleftharpoons') { opt(); arg(); return n === 'xrightarrow' ? '→' : '⇌'; }
+      if (SKIP.has(n)) return '';
+      if (n === ',' || n === ';' || n === ':' || n === '!' || n === ' ') return '';
+      if (n === '{' || n === '}') return n;
+      if (n in SYM) return SYM[n];
+      if (n === '%' || n === '#' || n === '&' || n === '$' || n === '_') return n;
+      return '';
+    }
+    function seq(stop) {
+      let out = '';
+      while (i < s.length && s[i] !== stop) {
+        const c = s[i];
+        if (c === '\\') out += cmd(name());
+        else if (c === '{') { i++; out += seq('}'); i++; }
+        else if (c === '^' || c === '_') { i++; out += c + '{' + arg() + '}'; }
+        else if (c === '~' || c === ' ') i++;
+        else { out += c; i++; }
+      }
+      return out;
+    }
+    return seq(null).replace(/\s+/g, ' ').trim();
+  }
+
+  const TO_TEX = { '×': '\\times ', '·': '\\cdot ', '÷': '\\div ', '→': '\\rightarrow ', '⇌': '\\rightleftharpoons ', '√': '\\sqrt', '%': '\\%', '#': '\\#', '&': '\\&', '$': '\\$', '−': '-' };
+  function plainToLatex(str) {
+    return String(str || '').replace(/->/g, '→').replace(/<=>|<->/g, '⇌').replace(/\\/g, '').replace(/[×·÷→⇌√%#&$−]/g, (c) => TO_TEX[c]);
+  }
+
+  /* 화학식 모드: 원소 기호(또는 닫는 괄호) 바로 뒤 숫자는 아래첨자로 */
+  function autoSub(lx) {
+    let v = lx.replace(/_\{(\d+)\}(\d+)/g, '_{$1$2}');
+    v = v.replace(/(?<!\\[A-Za-z]*)([A-Za-z)\]])(\d+)/g, (m, a, d, off, all) => {
+      // 위첨자 안(전하)에서는 바꾸지 않는다
+      const before = all.slice(0, off);
+      const open = before.lastIndexOf('^{');
+      if (open >= 0 && before.slice(open).split('{').length > before.slice(open).split('}').length) return m;
+      return a + '_{' + d + '}';
+    });
+    return v;
+  }
+
+  /* ───────── 입력기 ───────── */
 
   class NaturalEditor {
     constructor(el, opts = {}) {
       this.el = el;
       this.mode = opts.mode || 'numeric';
-      this.placeholder = opts.placeholder || '';
       this.onChange = opts.onChange || (() => {});
       this.onEnter = opts.onEnter || (() => {});
-      this.root = [];
-      this.path = [{ list: this.root, index: 0 }];
       el.classList.add('ne');
-      el.tabIndex = 0;
-      el.setAttribute('role', 'textbox');
-      el.setAttribute('aria-label', opts.label || '답 입력');
-      el.addEventListener('keydown', (e) => this._key(e));
-      el.addEventListener('paste', (e) => {
-        e.preventDefault();
-        this.insertText((e.clipboardData || g.clipboardData).getData('text'));
-      });
-      el.addEventListener('copy', (e) => { e.preventDefault(); e.clipboardData.setData('text/plain', this.getValue()); });
-      el.addEventListener('mousedown', (e) => {
-        if (e.target === el || e.target.classList.contains('ne-line') || e.target.classList.contains('ne-hint')) {
-          e.preventDefault();
-          this.path = [{ list: this.root, index: this.root.length }];
-          this.focus();
-        }
-      });
-      el.addEventListener('focus', () => { NaturalEditor.active = this; Keypad.sync(); this.render(); });
-      el.addEventListener('blur', () => this.render());
-      this.render();
+      el.innerHTML = '';
+      const mf = document.createElement('math-field');
+      this.mf = mf;
+      mf.setAttribute('aria-label', opts.label || '답 입력');
+      el.appendChild(mf);
+      const ph = opts.placeholder || '';
+      const setup = () => {
+        mf.mathVirtualKeyboardPolicy = 'manual';
+        mf.smartFence = false;
+        mf.smartSuperscript = false;
+        mf.smartMode = false;
+        mf.letterShapeStyle = 'upright';
+        mf.popoverPolicy = 'off';
+        mf.menuItems = [];
+        mf.inlineShortcuts = { '->': '\\rightarrow', '<=>': '\\rightleftharpoons', '<->': '\\rightleftharpoons', '*': '\\times' };
+        if (ph) mf.placeholder = '\\text{' + ph.replace(/[{}\\]/g, '') + '}';
+      };
+      if (customElements.get('math-field')) setup(); else customElements.whenDefined('math-field').then(setup);
+      mf.addEventListener('focusin', () => { NaturalEditor.active = this; el.classList.add('focused'); Keypad.onFocus(this); });
+      mf.addEventListener('focusout', () => { el.classList.remove('focused'); Keypad.onBlur(this); });
+      mf.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter') { e.preventDefault(); e.stopPropagation(); this.onEnter(); }
+      }, true);
+      mf.addEventListener('input', () => this._changed());
+      el.addEventListener('mousedown', (e) => { if (e.target === el) { e.preventDefault(); this.focus(); } });
     }
-
     get chem() { return this.mode === 'formula' || this.mode === 'reaction'; }
-    get cur() { return this.path[this.path.length - 1]; }
-    box() {
-      if (this.path.length < 2) return null;
-      const p = this.path[this.path.length - 2];
-      return p.list[p.index];
-    }
-    focus() { NaturalEditor.active = this; this.el.focus({ preventScroll: true }); this.render(); }
-    getValue() { return ser(this.root); }
-    setValue(str) { this.clear(true); this.insertText(str || '', true); this.path = [{ list: this.root, index: this.root.length }]; this.render(); }
-    setMode(m) { const v = this.getValue(); this.mode = m; this.setValue(v); }
-
-    clear(silent) {
-      this.root.length = 0;
-      this.path = [{ list: this.root, index: 0 }];
-      if (!silent) this._changed();
-    }
-
-    _changed() { if (this._mute) return; this.render(); this.onChange(this.getValue()); }
-
-    /* 글자 하나 입력. 화학식 모드에서는 원소 뒤 숫자를 자동으로 아래첨자 처리 */
-    typeChar(ch) {
-      if (this.mode === 'numeric') {
-        if (ch === '*' || ch === 'x' || ch === 'X') ch = '×';
-        else if (ch === '/') ch = '÷';
-        else if (ch === 'e') ch = 'E';
-        else if (ch === '−') ch = '-';
-        else if (ch === '·') ch = '×';
-      } else if (ch === '*' || ch === '.') ch = '·';
-      const box = this.box();
-      if (this.chem && box && box.t === 'sub' && !/\d/.test(ch)) this.exitRight(true);
-      const { list, index } = this.cur;
-      const prev = list[index - 1];
-      if (this.chem && this.path.length === 1) {
-        if (/[a-z]/.test(ch) && prev && prev.t === 'c' && /^[A-Z]$/.test(prev.v) && J.ELSET.has(prev.v + ch)) {
-          prev.v += ch;
-          return this._changed();
-        }
-        if (/\d/.test(ch) && prev && prev.t === 'c' && /[A-Za-z)\]]$/.test(prev.v)) {
-          const node = { t: 'sub', c: [{ t: 'c', v: ch }], auto: true };
-          list.splice(index, 0, node);
-          this.path.push({ list: node.c, index: 1 });
-          return this._changed();
-        }
-        if (/\d/.test(ch) && prev && prev.t === 'sub') {
-          this.cur.index = index - 1;
-          this.path.push({ list: prev.c, index: prev.c.length });
-          return this.typeChar(ch);
+    _changed() {
+      if (this.chem && !this._fixing) {
+        const lx = this.mf.getValue('latex-unstyled');
+        const atEnd = this.mf.position >= this.mf.lastOffset;
+        const nx = atEnd ? autoSub(lx) : lx;
+        if (nx !== lx) {
+          this._fixing = true;
+          this.mf.setValue(nx, { silenceNotifications: true });
+          this.mf.position = this.mf.lastOffset;
+          this._fixing = false;
         }
       }
-      list.splice(index, 0, { t: 'c', v: ch });
-      this.cur.index++;
+      this.onChange(this.getValue());
+      cancelAnimationFrame(this._raf);
+      this._raf = requestAnimationFrame(() => this.onChange(this.getValue())); // 빠른 입력에서도 마지막 값으로 맞춘다
+    }
+    focus() { NaturalEditor.active = this; this.mf.focus(); }
+    getValue() { return latexToPlain(this.mf.getValue ? this.mf.getValue('latex-unstyled') : this.mf.value); }
+    setValue(str) {
+      const lx = plainToLatex(str);
+      if (this.mf.setValue) this.mf.setValue(lx, { silenceNotifications: true }); else this.mf.value = lx;
+      this.onChange(this.getValue());
+    }
+    setMode(m) { this.mode = m; if (NaturalEditor.active === this) Keypad.sync(); }
+    clear() { this.setValue(''); this._changed(); }
+    insert(latex) {
+      this.mf.insert(latex, { focus: true, selectionMode: 'placeholder', format: 'latex' });
       this._changed();
     }
-
-    insertElement(sym) {
-      const box = this.box();
-      if (this.chem && box) this.exitRight(true);
-      const { list, index } = this.cur;
-      list.splice(index, 0, { t: 'c', v: sym });
-      this.cur.index++;
-      this._changed();
-    }
-
-    openBox(t) {
-      const box = this.box();
-      if (this.chem && box && box.t === 'sub') this.exitRight(true);
-      const node = { t, c: [] };
-      const { list, index } = this.cur;
-      list.splice(index, 0, node);
-      this.path.push({ list: node.c, index: 0 });
-      this._changed();
-    }
-
-    /* 선형 표기·평문·유니코드 첨자를 편집기 노드로 */
-    insertText(str, silent) {
-      const s = J.normalizeUnicode(String(str));
-      this._mute = true;
-      let i = 0;
-      while (i < s.length) {
-        const c = s[i];
-        if (c === '^' || c === '_') {
-          this.openBox(c === '^' ? 'sup' : 'sub');
-          if (s[i + 1] === '{') { i += 2; continue; }
-          i++;
-          const m = s.slice(i).match(c === '^' ? /^(\d*[+-]|[+-]?\d+|[+-])/ : /^\d+/);
-          if (m) { for (const ch of m[0]) this.typeChar(ch); i += m[0].length; }
-          this.exitRight(true);
-          continue;
-        }
-        if (c === '}') { if (this.path.length > 1) this.exitRight(true); i++; continue; }
-        this.typeChar(c);
-        i++;
-      }
-      this._mute = false;
-      if (!silent) this._changed(); else this.render();
-    }
-
-    exitRight(silent) {
-      if (this.path.length < 2) return;
-      this.path.pop();
-      this.cur.index++;
-      if (!silent) this.render();
-    }
-
-    left() {
-      const { list, index } = this.cur;
-      if (index > 0) {
-        const prev = list[index - 1];
-        this.cur.index = index - 1;
-        if (prev.t !== 'c') this.path.push({ list: prev.c, index: prev.c.length });
-      } else if (this.path.length > 1) {
-        this.path.pop();
-      }
-      this.render();
-    }
-
-    right() {
-      const { list, index } = this.cur;
-      if (index < list.length) {
-        const nx = list[index];
-        if (nx.t !== 'c') this.path.push({ list: nx.c, index: 0 });
-        else this.cur.index++;
-      } else if (this.path.length > 1) {
-        this.exitRight(true);
-      }
-      this.render();
-    }
-
-    back() {
-      const { list, index } = this.cur;
-      if (index > 0) {
-        const prev = list[index - 1];
-        if (prev.t === 'c' || prev.c.length === 0) {
-          list.splice(index - 1, 1);
-          this.cur.index--;
-        } else {
-          this.cur.index = index - 1;
-          this.path.push({ list: prev.c, index: prev.c.length });
-          return this.back();
-        }
-      } else if (this.path.length > 1) {
-        // 상자 맨 앞에서 지우면 상자를 풀어 내용을 바깥으로 꺼낸다
-        const parent = this.path[this.path.length - 2];
-        const node = parent.list[parent.index];
-        parent.list.splice(parent.index, 1, ...node.c);
-        this.path.pop();
-      } else {
-        return;
-      }
-      this._changed();
-    }
-
-    home() { this.path = [{ list: this.root, index: 0 }]; this.render(); }
-    end() { this.path = [{ list: this.root, index: this.root.length }]; this.render(); }
-
-    _key(e) {
-      if (e.ctrlKey || e.metaKey || e.altKey || e.isComposing) return;
-      const k = e.key;
-      const acts = {
-        ArrowLeft: () => this.left(), ArrowRight: () => this.right(),
-        ArrowUp: () => this.openBox('sup'), ArrowDown: () => this.openBox('sub'),
-        Backspace: () => this.back(), Home: () => this.home(), End: () => this.end(),
-        Enter: () => this.onEnter(),
-      };
-      if (acts[k]) acts[k]();
-      else if (k === '^') this.openBox('sup');
-      else if (k === '_') this.openBox('sub');
-      else if (k.length === 1 && k !== ' ') this.typeChar(k);
-      else return;
-      e.preventDefault();
-    }
-
-    render() {
-      const el = this.el;
-      const line = document.createElement('span');
-      line.className = 'ne-line';
-      const focused = document.activeElement === el;
-      this._renderList(this.root, [], line, focused);
-      if (!this.root.length && this.placeholder) {
-        const h = document.createElement('span');
-        h.className = 'ne-hint';
-        h.textContent = this.placeholder;
-        line.append(h);
-      }
-      el.replaceChildren(line);
-      el.classList.toggle('focused', focused);
-    }
-
-    _renderList(list, anc, container, focused) {
-      const cur = this.cur;
-      const go = (index) => (e) => {
-        e.preventDefault();
-        e.stopPropagation();
-        this.path = anc.map((f) => ({ list: f.list, index: f.index })).concat([{ list, index }]);
-        this.focus();
-      };
-      if (!list.length && anc.length) {
-        const ph = document.createElement('span');
-        ph.className = 'ne-ph';
-        ph.addEventListener('mousedown', go(0));
-        container.append(ph);
-      }
-      for (let k = 0; k <= list.length; k++) {
-        if (focused && cur.list === list && cur.index === k) {
-          const c = document.createElement('span');
-          c.className = 'ne-caret';
-          container.append(c);
-        }
-        if (k === list.length) break;
-        const n = list[k];
-        if (n.t === 'c') {
-          const sp = document.createElement('span');
-          const op = (this.mode === 'numeric' && anc.length === 0 && /^[×÷+\-]$/.test(n.v) && k > 0) || (this.mode === 'reaction' && anc.length === 0 && /^[+→⇌]$/.test(n.v) && k > 0);
-          sp.className = op ? 'ne-c ne-op' : 'ne-c';
-          sp.textContent = n.v === '-' ? '−' : n.v;
-          sp.addEventListener('mousedown', (e) => {
-            const r = sp.getBoundingClientRect();
-            go(e.clientX > r.left + r.width / 2 ? k + 1 : k)(e);
-          });
-          container.append(sp);
-        } else {
-          const b = document.createElement('span');
-          b.className = 'ne-' + n.t;
-          this._renderList(n.c, anc.concat([{ list, index: k }]), b, focused);
-          container.append(b);
-        }
-      }
-    }
+    command(c) { this.mf.executeCommand(c); this._changed(); }
   }
   NaturalEditor.active = null;
+  NaturalEditor.latexToPlain = latexToPlain;
+  NaturalEditor.plainToLatex = plainToLatex;
+  NaturalEditor.autoSub = autoSub;
 
-  /* ───────────────────────── 가상 키보드 ───────────────────────── */
+  /* ───────── 화면 아래 키보드 (GeoGebra식 탭 키보드) ───────── */
 
   const PT_ROWS = [
     'H . . . . . . . . . . . . . . . . He',
@@ -290,77 +185,158 @@
     '. . . Ce Pr Nd Pm Sm Eu Gd Tb Dy Ho Er Tm Yb Lu .',
     '. . . Th Pa U Np Pu Am Cm Bk Cf Es Fm Md No Lr .',
   ];
-  const COMMON = 'H C N O F P S Cl Br I Li Na K Mg Ca Ba Al Fe Cu Zn Ag Mn Cr'.split(' ');
+  const BOX = '<span class="kb-box"></span>';
+  const k = (label, act, cls, title, w) => ({ label, act, cls: cls || '', title: title || '', w: w || 1 });
+  const ins = (lx) => (e) => e.insert(lx);
+  const cmd = (c) => (e) => e.command(c);
+  const n = (d) => k(d, ins(d));
+  const BACK = k('⌫', cmd('deleteBackward'), 'fn', '지우기');
+  const CLR = k('AC', (e) => e.clear(), 'fn', '모두 지우기');
+  const LEFT = k('◀', cmd('moveToPreviousChar'), 'fn', '왼쪽');
+  const RIGHT = k('▶', cmd('moveToNextChar'), 'fn', '오른쪽');
+  const ENTER = k('↵', (e) => e.onEnter(), 'acc', '제출 (Enter)');
+  const SUP = k(`${BOX}<sup>${BOX}</sup>`, ins('#@^{#?}'), '', '위첨자: 지수, 전하 (키보드 ^)');
+  const SUB = k(`${BOX}<sub>${BOX}</sub>`, ins('#@_{#?}'), '', '아래첨자 (키보드 _)');
+  const FRAC = k(`<span class="kb-frac">${BOX}<i></i>${BOX}</span>`, ins('\\frac{#@}{#?}'), '', '분수 (키보드 /)');
+  const SQRT = k(`√${BOX}`, ins('\\sqrt{#0}'), '', '제곱근');
+  const SCI = k(`×10<sup>${BOX}</sup>`, ins('\\times10^{#?}'), '', '곱하기 10의 거듭제곱', 2);
+  const PLUSC = k(`${BOX}<sup>+</sup>`, ins('^{+}'), '', '양전하');
+  const MINUSC = k(`${BOX}<sup>−</sup>`, ins('^{-}'), '', '음전하');
+  const ARROW = k('→', ins('\\rightarrow'), '', '반응 화살표');
+  const EQ = k('<svg class="kb-eq" viewBox="0 0 24 20" aria-hidden="true"><path d="M2 7h19l-6-5M22 13H3l6 5" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>', ins('\\rightleftharpoons'), '', '평형 화살표');
+  const ELEC = k('e<sup>−</sup>', ins('e^{-}'), '', '전자');
+  const el = (s) => k(s, ins(s), 'elk');
 
-  const ed = () => NaturalEditor.active;
-  const K = {
-    ch: (c) => () => ed().typeChar(c),
-    sup: () => ed().openBox('sup'),
-    sub: () => ed().openBox('sub'),
-    left: () => ed().left(),
-    right: () => ed().right(),
-    back: () => ed().back(),
-    clear: () => ed().clear(),
-    sci: () => { const e = ed(); e._mute = true; ['×', '1', '0'].forEach((c) => e.typeChar(c)); e._mute = false; e.openBox('sup'); },
-    el: (s) => () => ed().insertElement(s),
-    str: (t) => () => { const e = ed(); e._mute = true; for (const c of t) e.typeChar(c); e._mute = false; e._changed(); },
-    elec: () => { const e = ed(); const b = e.box(); if (b) e.exitRight(true); e._mute = true; e.insertElement('e'); e.openBox('sup'); e.typeChar('-'); e.exitRight(true); e._mute = false; e._changed(); },
+  const TABS = {
+    num: {
+      name: '123',
+      rows: [
+        [n('7'), n('8'), n('9'), k('÷', ins('\\div')), n('('), n(')'), FRAC, SUP, BACK, CLR],
+        [n('4'), n('5'), n('6'), k('×', ins('\\times')), n('['), n(']'), SQRT, SUB, LEFT, RIGHT],
+        [n('1'), n('2'), n('3'), k('−', ins('-')), n('+'), k('·', ins('\\cdot'), '', '수화물 점'), k('E', ins('E'), '', '지수 표기 E (예: 6.02E23)'), SCI, ENTER],
+        [k('0', ins('0'), '', '', 2), n('.'), k(`${BOX}<sup>2</sup>`, ins('#@^{2}'), '', '제곱'), PLUSC, MINUSC, ARROW, EQ, ELEC],
+      ],
+    },
+    chem: {
+      name: '화학',
+      rows: [
+        ['1', '2', '3', '4', '5', '6', '7', '8', '9', '0'].map(n),
+        'H C N O S P F Cl Br I'.split(' ').map(el),
+        'Li Na K Mg Ca Ba Al Fe Cu Zn'.split(' ').map(el),
+        [k('(s)', ins('(s)'), '', '고체'), k('(l)', ins('(l)'), '', '액체'), k('(g)', ins('(g)'), '', '기체'), k('(aq)', ins('(aq)'), '', '수용액'), SUB, SUP, PLUSC, MINUSC, BACK, CLR],
+        [ARROW, EQ, n('+'), ELEC, k('·', ins('\\cdot'), '', '수화물 점'), n('('), n(')'), LEFT, RIGHT, ENTER],
+      ],
+    },
+    pt: { name: '주기율표' },
   };
 
-  /* 수치·화학식 공용 키보드 (편집기 모드는 자동 아래첨자 여부만 바꾼다) */
-  const KEYS = [
-    ['7', K.ch('7')], ['8', K.ch('8')], ['9', K.ch('9')], ['÷', K.ch('÷')], ['(', K.ch('(')], [')', K.ch(')')], ['[', K.ch('[')], [']', K.ch(']')], ['⌫', K.back, 'fn', '지우기'], ['AC', K.clear, 'fn', '모두 지우기'],
-    ['4', K.ch('4')], ['5', K.ch('5')], ['6', K.ch('6')], ['×', K.ch('×')], ['+', K.ch('+')], ['−', K.ch('-')], ['·', K.ch('·'), '', '수화물 점'], ['E', K.ch('E'), '', '지수 표기 E'], ['◀', K.left, 'fn', '왼쪽'], ['▶', K.right, 'fn', '오른쪽'],
-    ['1', K.ch('1')], ['2', K.ch('2')], ['3', K.ch('3')], ['0', K.ch('0')], ['.', K.ch('.')], ['×10<sup>□</sup>', K.sci, 'acc w2', '곱하기 10의 거듭제곱'], ['x<sup>□</sup>', K.sup, 'acc', '위첨자 (지수, 전하)'], ['x<sub>□</sub>', K.sub, 'acc', '아래첨자'],
-  ];
-
-  /* 반응식 모드에서만 보이는 줄 */
-  const RX_KEYS = [
-    ['→', K.ch('→'), 'acc', '화살표'], ['⇌', K.ch('⇌'), 'acc', '평형 화살표'], ['+', K.ch('+'), '', '더하기 (화학종 구분)'], ['e<sup>−</sup>', K.elec, '', '전자'],
-    ['(s)', K.str('(s)'), '', '고체'], ['(l)', K.str('(l)'), '', '액체'], ['(g)', K.str('(g)'), '', '기체'], ['(aq)', K.str('(aq)'), '', '수용액'], ['/', K.ch('/'), '', '분수 계수 (예: 1/2)'],
-  ];
-
+  const KB_PREF = 'chem-oj:kb';
   const Keypad = {
-    el: null,
-    mode: null,
-    table: false,
-    mount(el) { this.el = el; this.mode = null; this.sync(); },
-    sync() {
-      const e = ed();
-      if (!this.el || !document.body.contains(this.el)) return;
-      const m = e ? e.mode : 'numeric';
-      if (this.el.childElementCount && this.mode === m) return;
-      this.mode = m;
-      this.render();
+    root: null,
+    tab: 'num',
+    lastMode: null,
+    open: true,
+    mount(slot) {
+      if (slot) { slot.innerHTML = ''; slot.classList.add('kp-moved'); }
+      this.ensure();
+      this.sync();
     },
-    render() {
-      const keys = this.mode === 'reaction' ? KEYS.concat(RX_KEYS) : KEYS;
-      const btn = ([label, act, cls, title], i) =>
-        `<button type="button" class="key ${cls || ''}" data-i="${i}" ${title ? `aria-label="${title}" title="${title}"` : ''}>${label}</button>`;
-      let html = `<div class="keys">${KEYS.map(btn).join('')}</div>`;
-      if (this.mode === 'reaction') html += `<div class="keys rx">${RX_KEYS.map((k, i) => btn(k, KEYS.length + i)).join('')}</div>`;
-      {
-        html += `<div class="els">${COMMON.map((s) => `<button type="button" class="key elk" data-el="${s}">${s}</button>`).join('')}
-          <button type="button" class="key fn pt-toggle" aria-expanded="${this.table}">${this.table ? '주기율표 닫기' : '주기율표'}</button></div>`;
-        if (this.table) {
-          html += '<div class="ptable">' + PT_ROWS.map((r, ri) => r.split(' ').map((s) =>
-            s === '.' ? '<span></span>' : `<button type="button" class="key pt${ri >= 7 ? ' f' : ''}" data-el="${s}">${s}</button>`).join('')).join('') + '</div>';
-        }
-      }
-      this.el.innerHTML = html;
-      this.el.onmousedown = (ev) => { if (ev.target.closest('button')) ev.preventDefault(); };
-      this.el.onclick = (ev) => {
+    ensure() {
+      if (this.root && document.body.contains(this.root)) return;
+      try { this.open = localStorage.getItem(KB_PREF) !== 'off'; } catch (e) { /* 저장소 없음 */ }
+      const r = document.createElement('div');
+      r.className = 'mkb';
+      r.hidden = true;
+      r.setAttribute('role', 'group');
+      r.setAttribute('aria-label', '수식 키보드');
+      document.body.appendChild(r);
+      const fab = document.createElement('button');
+      fab.type = 'button';
+      fab.className = 'mkb-fab';
+      fab.hidden = true;
+      fab.title = '수식 키보드 열기';
+      fab.innerHTML = '⌨ 키보드';
+      document.body.appendChild(fab);
+      this.root = r; this.fab = fab;
+      const keep = (ev) => { if (ev.target.closest('button')) ev.preventDefault(); }; // 입력칸 포커스 유지
+      r.addEventListener('mousedown', keep);
+      r.addEventListener('pointerdown', keep);
+      fab.addEventListener('mousedown', keep);
+      fab.addEventListener('pointerdown', keep);
+      fab.addEventListener('click', () => { this.setOpen(true); const e = NaturalEditor.active; if (e) e.focus(); });
+      r.addEventListener('click', (ev) => {
         const b = ev.target.closest('button');
         if (!b) return;
-        if (b.classList.contains('pt-toggle')) { this.table = !this.table; this.render(); return; }
-        if (!ed()) return;
-        if (b.dataset.el) K.el(b.dataset.el)();
-        else keys[+b.dataset.i][1]();
-        ed().focus();
-      };
+        if (b.dataset.tab) { this.tab = b.dataset.tab; this.render(); return; }
+        if (b.dataset.close != null) { this.setOpen(false); return; }
+        const e = NaturalEditor.active;
+        if (!e) return;
+        if (b.dataset.el) e.insert(b.dataset.el);
+        else { const [ri, ci] = b.dataset.k.split(',').map(Number); TABS[this.tab].rows[ri][ci].act(e); }
+        if (!b.dataset.keepBlur) e.mf.focus();
+      });
+      this.render();
+    },
+    setOpen(v) {
+      this.open = v;
+      try { localStorage.setItem(KB_PREF, v ? 'on' : 'off'); } catch (e) { /* 저장소 없음 */ }
+      this.show();
+    },
+    show() {
+      const e = NaturalEditor.active;
+      const live = e && document.body.contains(e.el) && !e.el.closest('[hidden]');
+      this.root.hidden = !(live && this.open && this.focused);
+      this.fab.hidden = !(live && !this.open);
+      const h = this.root.hidden ? 0 : this.root.offsetHeight;
+      document.body.style.paddingBottom = h ? h + 'px' : '';
+      document.documentElement.style.setProperty('--kbh', h + 'px'); // 답안 칸(오른쪽 칸·서랍)이 키보드에 가리지 않게
+      if (h && e) requestAnimationFrame(() => e.el.scrollIntoView({ block: 'nearest' }));
+    },
+    onFocus(e) {
+      this.ensure();
+      this.focused = true;
+      clearTimeout(this._t);
+      this.sync();
+      this.show();
+    },
+    onBlur() {
+      clearTimeout(this._t);
+      this._t = setTimeout(() => { const a = document.activeElement; if (!a || a.tagName !== 'MATH-FIELD') { this.focused = false; this.show(); } }, 150);
+    },
+    sync() {
+      const e = NaturalEditor.active;
+      if (!this.root) return;
+      const m = e ? e.mode : 'numeric';
+      if (m !== this.lastMode) {
+        this.lastMode = m;
+        const want = m === 'formula' || m === 'reaction' ? 'chem' : 'num';
+        if (this.tab !== want && this.tab !== 'pt') { this.tab = want; this.render(); }
+        else if (this.tab !== want) { this.tab = want; this.render(); }
+      }
+      this.show();
+    },
+    hide() { this.focused = false; if (this.root) this.show(); },
+    render() {
+      const tabs = Object.entries(TABS).map(([id, t]) => `<button type="button" class="mkb-tab${id === this.tab ? ' on' : ''}" data-tab="${id}" aria-pressed="${id === this.tab}">${t.name}</button>`).join('');
+      let body;
+      if (this.tab === 'pt') {
+        body = '<div class="mkb-pt">' + PT_ROWS.map((r, ri) => r.split(' ').map((s) =>
+          s === '.' ? '<span></span>' : `<button type="button" class="key pt${ri >= 7 ? ' f' : ''}" data-el="${s}">${s}</button>`).join('')).join('') + '</div>';
+      } else {
+        body = '<div class="mkb-keys">' + TABS[this.tab].rows.map((row, ri) => row.map((x, ci) =>
+          `<button type="button" class="key ${x.cls}${x.w === 2 ? ' w2' : ''}" data-k="${ri},${ci}"${x.title ? ` title="${x.title}" aria-label="${x.title}"` : ''}>${x.label}</button>`).join('')).join('') + '</div>';
+      }
+      this.root.innerHTML = `<div class="mkb-in"><div class="mkb-bar">${tabs}<span class="mkb-sp"></span><button type="button" class="mkb-tab" data-close title="키보드 닫기">▼ 닫기</button></div>${body}</div>`;
+      this.show();
     },
   };
+
+  if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+    window.addEventListener('hashchange', () => { NaturalEditor.active = null; Keypad.hide(); });
+    window.addEventListener('resize', () => { if (Keypad.root) Keypad.show(); });
+  }
 
   g.NaturalEditor = NaturalEditor;
   g.Keypad = Keypad;
+  if (typeof module !== 'undefined') module.exports = { latexToPlain, plainToLatex, autoSub };
 })(this);

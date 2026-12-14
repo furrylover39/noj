@@ -57,7 +57,7 @@
         continue;
       }
       const c = s[i];
-      if ('+-*/^(){}'.includes(c)) { toks.push({ t: c }); i++; continue; }
+      if ('+-*/^(){}√'.includes(c)) { toks.push({ t: c }); i++; continue; }
       if (c === ',') fail("쉼표(,)는 쓸 수 없습니다. 소수점은 '.'을 사용하세요.");
       if (c === '_') fail('수치 답안에는 아래첨자를 쓸 수 없습니다.');
       fail(`알 수 없는 기호 '${c}'`);
@@ -71,7 +71,7 @@
    *   term  := unary (('*'|'/') unary)*
    *   unary := ('+'|'-') unary | power
    *   power := primary ('^' unary)?          // 오른쪽 결합, -2^2 = -(2^2)
-   *   primary := number | '(' expr ')' | '{' expr '}'
+   *   primary := number | '(' expr ')' | '{' expr '}' | '√' primary
    */
   function evalNumeric(s) {
     const toks = tokenizeNumeric(s);
@@ -104,6 +104,7 @@
       if (t === 'n') return toks[p++].v;
       if (t === '(') { p++; const v = expr(); eat(')'); return v; }
       if (t === '{') { p++; const v = expr(); eat('}'); return v; }
+      if (t === '√') { p++; const v = primary(); if (v < 0) fail('음수의 제곱근은 쓸 수 없습니다.'); return Math.sqrt(v); }
       if (t === undefined) fail('식이 끝나지 않았습니다.');
       fail(`'${t}' 앞에 수가 필요합니다.`);
     }
