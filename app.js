@@ -1421,7 +1421,8 @@
   async function viewRank() {
     view.innerHTML = '<h1>랭킹</h1><p class="sub">불러오는 중…</p>';
     if (!ON.on) { view.innerHTML = '<h1>랭킹</h1><p class="sub">랭킹은 온라인(로그인) 버전에서만 볼 수 있습니다.</p>'; return; }
-    const { data, error } = await sb.rpc('ranking', { lim: 200 });
+    const [{ data, error }, { data: adm }] = await Promise.all([sb.rpc('ranking', { lim: 200 }), sb.rpc('admin_ids')]);
+    const admins = new Set(adm || []);
     if (location.hash !== '#rank') return;
     if (error) { view.innerHTML = `<h1>랭킹</h1><p class="err">${esc(error.message)}</p>`; return; }
     const me = ON.user && ON.user.id;
@@ -1429,7 +1430,7 @@
       <h1>랭킹</h1>
       <p class="sub">처음 맞힌 문제의 티어 XP 합으로 순위를 매깁니다. 같으면 푼 문제 수, 그다음 가입 순서.</p>
       <div class="scroll"><table><thead><tr><th class="n">순위</th><th>닉네임</th><th class="n">Lv</th><th class="n">XP</th><th class="n">푼 문제</th></tr></thead><tbody>
-      ${(data || []).map((r, i) => `<tr class="${r.user_id === me ? 'solved' : ''}"><td class="n">${i + 1}</td><td><a href="#user-${r.user_id}">${esc(r.nickname)}</a>${r.user_id === me ? ' <span class="badge AC">나</span>' : ''}</td><td class="n">${levelInfo(r.xp).L}</td><td class="n">${r.xp}</td><td class="n">${r.solved}</td></tr>`).join('')}
+      ${(data || []).map((r, i) => `<tr class="${r.user_id === me ? 'solved' : ''}"><td class="n">${i + 1}</td><td><a href="#user-${r.user_id}">${esc(r.nickname)}</a>${admins.has(r.user_id) ? ' <span class="setb main">관리자</span>' : ''}${r.user_id === me ? ' <span class="badge AC">나</span>' : ''}</td><td class="n">${levelInfo(r.xp).L}</td><td class="n">${r.xp}</td><td class="n">${r.solved}</td></tr>`).join('')}
       </tbody></table></div>`;
   }
 
@@ -1581,19 +1582,21 @@
   async function viewUser(uid) {
     view.innerHTML = '<p class="sub">불러오는 중…</p>';
     const here = location.hash;
-    let name = '내 기록', rows, rank = null, isMe = true;
+    let name = '내 기록', rows, rank = null, isMe = true, isAdm = false;
     if (ON.on) {
       if (uid === 'me') { if (!ON.user) { location.hash = 'login'; return; } uid = ON.user.id; }
       isMe = !!ON.user && ON.user.id === uid;
-      const [{ data: prof }, { data: sol, error }, { data: rk }] = await Promise.all([
+      const [{ data: prof }, { data: sol, error }, { data: rk }, { data: adm }] = await Promise.all([
         sb.from('profiles').select('nickname').eq('id', uid).maybeSingle(),
         sb.rpc('user_solved', { uid }),
         sb.rpc('ranking', { lim: 1000 }),
+        sb.rpc('admin_ids'),
       ]);
       if (location.hash !== here) return;
       if (error) { view.innerHTML = `<h1>마이페이지</h1><p class="err">${esc(error.message)}</p>`; return; }
       if (!prof) { view.innerHTML = '<h1>사용자를 찾을 수 없습니다</h1><p><a href="#rank">랭킹으로</a></p>'; return; }
       name = prof.nickname;
+      isAdm = (adm || []).includes(uid);
       rows = (sol || []).map((r) => ({ pid: Number(r.problem_id), first: r.first_ac ? Date.parse(r.first_ac) : null, tries: r.tries, acs: r.acs }));
       const i = (rk || []).findIndex((r) => r.user_id === uid);
       if (i >= 0) rank = i + 1;
@@ -1629,7 +1632,7 @@
     const pidLink = (r) => { const p = byId.get(r.pid); const d = diffOf(p); return `<a class="pidl ${r.first != null ? 'okl' : 'nol'}" href="#p-${p.id}" title="${esc(p.title)} · ${d.name}${r.first != null ? ' · ' + dayKey(r.first) + ' 해결' : ' · 시도 ' + r.tries + '회'}"><span class="dot ${d.c}"></span>${p.id}</a>`; };
     view.innerHTML = `
       <div class="uhead">
-        <div><h1>${esc(name)}${isMe && ON.on ? ' <span class="badge AC">나</span>' : ''}</h1>
+        <div><h1>${esc(name)}${isAdm ? ' <span class="setb main">관리자</span>' : ''}${isMe && ON.on ? ' <span class="badge AC">나</span>' : ''}</h1>
           <p class="sub">${ON.on ? (rank ? `랭킹 ${rank}위 · ` : '') : '이 브라우저의 기록 · '}Lv ${v.L} · ${xp} XP</p></div>
         ${isMe && ON.on ? '<a class="btn ghost" href="#login">계정 설정</a>' : ''}
       </div>

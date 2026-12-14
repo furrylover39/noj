@@ -131,3 +131,8 @@ drop policy if exists "submissions: 관리자 본인 기록 가져오기" on pub
 create policy "submissions: 관리자 본인 기록 가져오기" on public.submissions for insert to authenticated with check ((select auth.uid()) = user_id and public.is_admin());
 grant insert on public.submissions to authenticated;
 grant usage, select on sequence public.submissions_id_seq to authenticated;
+
+-- 관리자 표시용: 누가 관리자인지(사용자 id만) 누구나 볼 수 있다
+create or replace function public.admin_ids() returns setof uuid
+language sql stable security definer set search_path = public as $$ select user_id from public.admins; $$;
+grant execute on function public.admin_ids() to anon, authenticated;
