@@ -1412,7 +1412,12 @@
       if (v.password.length < 6) { msg.textContent = '비밀번호는 6자 이상으로 정하세요.'; return; }
       if (v.password !== document.getElementById('pw2').value) { msg.textContent = '비밀번호 확인이 일치하지 않습니다.'; return; }
       const { data, error } = await sb.auth.signUp({ ...v, options: { emailRedirectTo: location.origin + location.pathname + '#login' } });
-      if (error) { msg.textContent = /already|registered/i.test(error.message) ? '이미 가입된 이메일입니다. 로그인하세요.' : error.message; return; }
+      if (error) {
+        msg.textContent = /already|registered/i.test(error.message) ? '이미 가입된 이메일입니다. 로그인하세요.'
+          : /rate limit/i.test(error.message) ? '지금은 가입 확인 메일을 더 보낼 수 없습니다(메일 발송 한도 초과). 잠시 뒤(최대 1시간) 다시 시도하거나 관리자에게 알려 주세요.'
+          : error.message;
+        return;
+      }
       msg.className = 'ok';
       msg.textContent = data.session ? '가입했습니다. 닉네임을 정하세요.' : '확인 메일을 보냈습니다. 메일의 링크를 누른 뒤 로그인하세요.';
     };
