@@ -24,7 +24,5 @@ jobs:
             -H "Authorization: Bearer $SUPABASE_ACCESS_TOKEN" -H 'Content-Type: application/json' --data @/tmp/q.json)
           cat /tmp/r.json; echo
           test "$code" -lt 300
-      - uses: supabase/setup-cli@v1
-        with: { version: latest }
       - name: 채점 함수 배포
-        run: supabase functions deploy grade --remote="$PROJECT_REF" --no-verify-jwt --use-api --yes
+        run: npx -y supabase@latest functions deploy grade --remote="$PROJECT_REF" --no-verify-jwt --use-api --yes
