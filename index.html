@@ -1,0 +1,44 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>NOJ · 남상일 온라인 저지</title>
+<meta name="claude:search" content="NOJ(남상일 온라인 저지)는 개인용 화학 온라인 저지다. 문제를 직접 출제하고, 수치나 화학식으로 답을 제출하면 허용 오차와 화학식 정규화로 자동 채점한다. 계산기식 자연 입력 키보드로 지수, 아래첨자, 전하를 입력하며, 백준 같은 문제 목록과 채점 현황 표가 있다.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Noto+Sans+KR:wght@400;500;700;900&display=swap">
+<link rel="stylesheet" href="vendor/katex/katex.min.css">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header>
+  <div class="top"><div class="wrap">
+    <a class="logo" href="#problems"><b>NOJ</b><span>남상일 온라인 저지</span></a>
+    <form class="hsearch" id="hsearch" role="search"><input type="search" id="hq" placeholder="문제 번호 또는 제목" aria-label="문제 번호 또는 제목 검색"><button type="submit" class="btn">검색</button></form>
+    <a class="me" id="me" href="#problems"></a><span id="auth" class="auth"></span>
+  </div></div>
+  <div class="menu"><div class="wrap">
+    <nav aria-label="주 메뉴">
+      <a href="#problems" data-nav="problems">문제</a>
+      <a href="#status" data-nav="status">채점 현황</a>
+      <a href="#wrong" data-nav="wrong">오답 노트</a>
+      <a href="#rank" data-nav="rank" class="onl">랭킹</a>
+      <a href="#new" data-nav="new" class="adm">문제 만들기</a>
+      <a href="#data" data-nav="data" class="adm">데이터</a>
+    </nav>
+  </div></div>
+</header>
+<main id="view"><p>불러오는 중…</p></main>
+<footer><div class="wrap">키보드: <b>^</b> 또는 ↑ 위첨자 · <b>_</b> 또는 ↓ 아래첨자 · ←/→ 상자 드나들기 · Enter 제출. 화학식 모드에서는 원소 뒤 숫자가 자동으로 아래첨자가 됩니다.</div></footer>
+<script src="vendor/katex/katex.min.js"></script>
+<script src="vendor/katex/mhchem.min.js"></script>
+<script src="vendor/ocl.js"></script>
+<script src="vendor/supabase.js"></script>
+<script src="config.js"></script>
+<script src="taxo.js"></script>
+<script src="judge.js"></script>
+<script src="editor.js"></script>
+<script src="app.js"></script>
+</body>
+</html>

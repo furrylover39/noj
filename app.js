@@ -1,0 +1,1508 @@
+/* 화학 저지 화면 로직: 라우팅, 저장소, 각 화면 */
+{
+  const J = window.Judge;
+  const { esc } = J;
+  const KEY = 'chem-oj:v1';
+  const view = document.getElementById('view');
+
+  /* ───────── 저장소 (localStorage, 실패 시 메모리) ───────── */
+
+  const SAMPLES = [
+    { title: '황산의 몰질량', difficulty: 1, type: 'numeric', tags: ['몰', '몰질량'],
+      statement: '황산 \\ce{H2SO4}의 몰질량을 구하시오.\n\n원자량은 H = 1.008, S = 32.06, O = 15.999를 사용한다.',
+      answers: ['98.072'], numeric: { relTol: 0.005, absTol: 0, sigFigs: null, unit: 'g/mol' } },
+    { title: '물 18.0 g 속 분자 수', difficulty: 2, type: 'numeric', tags: ['몰', '유효숫자'],
+      statement: '물 18.0 g에 들어 있는 \\ce{H2O} 분자의 개수를 유효숫자 3개로 구하시오.\n\nN_{A} = 6.022×10^{23} mol^{-1}, \\ce{H2O}의 몰질량은 18.02 g/mol이다.',
+      answers: ['6.015×10^{23}'], numeric: { relTol: 0.01, absTol: 0, sigFigs: 3, unit: '개' } },
+    { title: '0.10 M 아세트산의 pH', difficulty: 2, type: 'numeric', tags: ['산염기', '평형'],
+      statement: '25 °C에서 0.10 M 아세트산 수용액의 pH를 구하시오. K_{a} = 1.8×10^{-5}이다.\n\n근사식을 쓰든 이차방정식을 풀든 ±0.02 안이면 정답이다.',
+      answers: ['2.87'], numeric: { relTol: 0, absTol: 0.02, sigFigs: null, unit: '' } },
+    { title: '황산 이온', difficulty: 1, type: 'formula', tags: ['이온', '화학식'],
+      statement: '황산 이온의 화학식을 전하까지 포함하여 쓰시오.',
+      answers: ['SO_{4}^{2-}'], formula: { mode: 'molecular' } },
+    { title: '황산구리(II) 오수화물', difficulty: 1, type: 'formula', tags: ['수화물', '화학식'],
+      statement: '푸른색 결정인 황산구리(II) 오수화물의 화학식을 쓰시오. 수화물 점(·)을 사용한다.',
+      answers: ['CuSO_{4}·5H_{2}O'], formula: { mode: 'molecular' } },
+    { title: '포도당의 실험식', difficulty: 1, type: 'formula', tags: ['실험식'],
+      statement: '포도당 \\ce{C6H12O6}의 실험식을 쓰시오.',
+      answers: ['CH_{2}O'], formula: { mode: 'molecular' } },
+    { title: '아세트산의 시성식', difficulty: 1, type: 'formula', tags: ['유기', '시성식'],
+      statement: '아세트산의 시성식을 쓰시오. 이 문제는 표기 그대로 비교하므로 \\ce{C2H4O2}는 오답이다.',
+      answers: ['CH_{3}COOH'], formula: { mode: 'exact' } },
+  ];
+
+  /* 난이도: 단계별 고정 XP. 한 문제는 처음 맞혔을 때 한 번만 XP를 준다 */
+  const DIFFS = [
+    // 티어: 귀한 원소일수록 높은 단계. 기준은 예전과 같다(입문→구리 … 최상→오가네손)
+    { k: 1, name: '구리', sym: 'Cu', xp: 10, c: 'd1', desc: '기본 개념' },
+    { k: 2, name: '은', sym: 'Ag', xp: 20, c: 'd2', desc: '짧은 계산' },
+    { k: 3, name: '금', sym: 'Au', xp: 40, c: 'd3', desc: '긴 풀이' },
+    { k: 4, name: '백금', sym: 'Pt', xp: 70, c: 'd4', desc: '전공 서적 심화' },
+    { k: 5, name: '로듐', sym: 'Rh', xp: 120, c: 'd5', desc: '전공 서적 도전' },
+    { k: 6, name: '오가네손', sym: 'Og', xp: 200, c: 'd6', desc: 'IChO급 최상' },
+  ];
+  const diffOf = (p) => DIFFS[(p.difficulty || 2) - 1];
+  const diffBadge = (p) => { const d = diffOf(p); return `<button type="button" class="diff ${d.c}" data-diff="${d.k}" title="${d.name}(${d.sym}) 티어 · ${d.desc} · ${d.xp} XP · 눌러서 ${d.name} 문제 모두 보기"><span class="sym">${d.sym}</span>${d.name}</button>`; };
+  const diffLabel = (d) => `<span class="diff ${d.c}"><span class="sym">${d.sym}</span>${d.name}</span>`;
+  const TX = window.NOJ_TAXO;
+  const SETS = { main: '본 문제', practice: '연습' };
+
+  /* 레벨 L에 필요한 누적 XP = 10·(L−1)². (Lv2 10, Lv3 40, Lv4 90, Lv5 160 …) */
+  const xpNeed = (L) => 10 * (L - 1) ** 2;
+  function myXp() {
+    return db.problems.reduce((sum, p) => sum + (statsOf(p.id).solved ? diffOf(p).xp : 0), 0);
+  }
+  function levelInfo(xp) {
+    let L = 1;
+    while (xpNeed(L + 1) <= xp) L++;
+    const lo = xpNeed(L), hi = xpNeed(L + 1);
+    return { L, xp, lo, hi, frac: (xp - lo) / (hi - lo) };
+  }
+  function drawMe() {
+    const el = document.getElementById('me');
+    if (!el) return;
+    const v = levelInfo(myXp());
+    el.innerHTML = `<b>Lv ${v.L}</b><span class="xpbar" aria-hidden="true"><i style="width:${Math.round(v.frac * 100)}%"></i></span><span>${v.xp} XP</span>`;
+    el.title = `다음 레벨까지 ${v.hi - v.xp} XP`;
+    const a = document.getElementById('auth');
+    if (a) a.innerHTML = authHtml();
+  }
+
+  function seed() {
+    const now = Date.now();
+    return { version: 1, nextPid: 1000 + SAMPLES.length, nextSid: 1, submissions: [],
+      problems: SAMPLES.map((p, i) => normalizeProblem({ ...p, id: 1000 + i, createdAt: now })) };
+  }
+
+  const KOR = '가나다라마바사아자차카타파하';
+  const partLabel = (i) => '(' + (KOR[i] || i + 1) + ')';
+  function normalizeProblem(p) {
+    const type = ['formula', 'choice', 'text', 'reaction', 'structure', 'multi'].includes(p.type) ? p.type : 'numeric';
+    const n = p.numeric || {};
+    return {
+      id: p.id, title: String(p.title || '제목 없음'), statement: String(p.statement || ''), type,
+      tags: TX.normalizeTags(Array.isArray(p.tags) ? p.tags.map(String).filter(Boolean) : []),
+      source: String(p.source || '').trim(),
+      set: p.set === 'practice' ? 'practice' : 'main',
+      solution: String(p.solution || ''),
+      answers: (Array.isArray(p.answers) ? p.answers : [p.answer]).filter((a) => a != null && a !== '').map(String),
+      numeric: { relTol: +n.relTol || 0, absTol: +n.absTol || 0, sigFigs: n.sigFigs ? Math.round(+n.sigFigs) : null, unit: String(n.unit || '') },
+      text: { ignoreSpace: !(p.text && p.text.ignoreSpace === false), ignoreCase: !(p.text && p.text.ignoreCase === false) },
+      choice: (() => {
+        const count = Math.min(9, Math.max(2, Math.round(+(p.choice && p.choice.count)) || 5));
+        const opts = Array.isArray(p.choice && p.choice.options) ? p.choice.options : [];
+        return { count, options: Array.from({ length: count }, (_, i) => String(opts[i] || '')), multi: !!(p.choice && p.choice.multi) };
+      })(),
+      formula: { mode: (p.formula && J.FORMULA_MODES[p.formula.mode]) ? p.formula.mode : 'molecular' },
+      reaction: { mode: (p.reaction && J.REACTION_MODES[p.reaction.mode]) ? p.reaction.mode : 'proportional' },
+      structure: { stereo: !(p.structure && p.structure.stereo === false) },
+      difficulty: DIFFS[(+p.difficulty || 2) - 1] ? +p.difficulty || 2 : 2,
+      createdAt: p.createdAt || Date.now(),
+      ...(type === 'multi' ? { parts: (Array.isArray(p.parts) ? p.parts : []).map(normalizePart) } : {}),
+    };
+  }
+  /* 소문항 하나: 채점에 필요한 설정만 남긴다 (소문항 안에 소문항은 없음) */
+  function normalizePart(q, i) {
+    const n = normalizeProblem({ ...q, type: q && q.type === 'multi' ? 'numeric' : q && q.type });
+    const label = String((q && q.label) || '').trim() || partLabel(i);
+    return { label, type: n.type, answers: n.answers, numeric: n.numeric, text: n.text, choice: n.choice, formula: n.formula, reaction: n.reaction, structure: n.structure };
+  }
+
+  let storageOk = true;
+  function load() {
+    try {
+      const raw = localStorage.getItem(KEY);
+      if (raw) {
+        const d = JSON.parse(raw);
+        if (d && Array.isArray(d.problems)) return d;
+      }
+    } catch (e) { storageOk = false; }
+    return seed();
+  }
+  /* 온라인 모드: config.js(NOJ_CONFIG)와 supabase-js가 있으면 Supabase에서 문제를 받고, 채점은 서버 함수가 한다.
+     없으면(지금의 아티팩트처럼) 이 브라우저에만 저장하는 로컬 모드. */
+  const CFG = window.NOJ_CONFIG;
+  const sb = CFG && CFG.supabaseUrl && window.supabase ? window.supabase.createClient(CFG.supabaseUrl, CFG.supabaseKey) : null;
+  const ON = { on: !!sb, user: null, profile: null, admin: false, stats: new Map(), loaded: false };
+  let db = ON.on ? { version: 1, nextPid: 1000, nextSid: 1, problems: [], submissions: [], packs: [] } : load();
+  db.problems = db.problems.map(normalizeProblem); // 예전 데이터에 난이도(기본: 기초) 채우기
+  /* 문제 팩: 아직 안 넣은 팩만 한 번 추가 */
+  function importPacks() {
+    db.packs = Array.isArray(db.packs) ? db.packs : [];
+    for (const pack of window.NOJ_PACKS || []) {
+      if (db.packs.includes(pack.id)) continue;
+      pack.problems.forEach((p) => db.problems.push(normalizeProblem({ ...p, id: db.nextPid++, createdAt: Date.now() })));
+      db.packs.push(pack.id);
+      if (pack.rev) (db.packRev = db.packRev || {})[pack.id] = pack.rev;
+    }
+    syncPackText();
+    rerate();
+  }
+  /* 팩 개정: 이미 넣은 팩의 rev가 바뀌면 같은 제목 문제의 본문·보기·단위·태그·출처·구분·해설을 새 글로 바꾼다.
+     번호·정답·제출 기록·난이도는 그대로 둔다.
+     r2부터: 잘게 나뉜 문항을 소문항 문제 하나로 묶은 경우(from), 원래 문항들을 새 문제로 옮긴다.
+     원래 문항의 제출 기록은 새 문제의 기록(소문항 표시)으로 남기고, 원래 문항을 모두 맞혔다면 새 문제도 맞힌 것으로 한다. */
+  function syncPackText() {
+    db.packRev = db.packRev || {};
+    for (const pack of window.NOJ_PACKS || []) {
+      if (!pack.rev || db.packRev[pack.id] === pack.rev || !db.packs.includes(pack.id)) continue;
+      for (const src of pack.problems) {
+        if (Array.isArray(src.from) && !db.problems.some((q) => q.title === src.title)) {
+          const olds = src.from.map((t) => db.problems.find((q) => q.title === t && q.type !== 'multi')).filter(Boolean);
+          if (!olds.length) continue;
+          const np = normalizeProblem({ ...src, id: db.nextPid++, createdAt: Math.min(...olds.map((q) => q.createdAt || Date.now())) });
+          const at = db.problems.indexOf(olds[0]);
+          const allSolved = olds.length === src.from.length && olds.every((q) => db.submissions.some((x) => x.pid === q.id && x.verdict === 'AC' && x.part == null));
+          db.submissions.forEach((x) => {
+            const k = olds.findIndex((q) => q.id === x.pid);
+            if (k >= 0) { x.pid = np.id; x.part = src.from.indexOf(olds[k].title); }
+          });
+          if (allSolved) db.submissions.push({ id: db.nextSid++, pid: np.id, answer: np.parts.map(() => ''), verdict: 'AC', at: Date.now(), migrated: true });
+          db.problems = db.problems.filter((q) => !olds.includes(q));
+          db.problems.splice(Math.min(at, db.problems.length), 0, np);
+          continue;
+        }
+        const q = db.problems.find((x) => x.title === src.title);
+        if (!q) continue;
+        q.statement = String(src.statement || '');
+        if (src.choice && Array.isArray(src.choice.options) && q.type === 'choice') q.choice.options = src.choice.options.map(String);
+        if (src.numeric && src.numeric.unit != null && q.type === 'numeric') q.numeric.unit = String(src.numeric.unit);
+        if (src.tags) q.tags = TX.normalizeTags(src.tags);
+        if (src.source != null) q.source = String(src.source);
+        if (src.set) q.set = src.set === 'practice' ? 'practice' : 'main';
+        if (src.solution && !q.solution) q.solution = String(src.solution);
+      }
+      db.packRev[pack.id] = pack.rev;
+    }
+  }
+  /* 난이도 재조정(r1): 예제·팩 문제를 제목으로 찾아 새 난이도 기준(입문~중급)으로 한 번 맞춘다.
+     직접 만든 문제는 제목이 겹치지 않는 한 건드리지 않는다. */
+  const RERATE = 'r1';
+  function rerate() {
+    if (db.rerated === RERATE) return;
+    const map = new Map();
+    SAMPLES.forEach((p) => map.set(p.title, p.difficulty));
+    (window.NOJ_PACKS || []).forEach((pack) => pack.problems.forEach((p) => map.set(p.title, p.difficulty)));
+    db.problems.forEach((p) => { if (map.has(p.title)) p.difficulty = map.get(p.title); });
+    db.rerated = RERATE;
+  }
+  if (!ON.on) importPacks();
+  function save() {
+    if (ON.on) return; // 온라인 모드: 서버가 원본
+    try { localStorage.setItem(KEY, JSON.stringify(db)); storageOk = true; } catch (e) { storageOk = false; }
+  }
+  save();
+
+  const getP = (id) => db.problems.find((p) => p.id === +id);
+  const subsOf = (pid) => db.submissions.filter((s) => s.pid === pid && s.part == null);
+  const legacyOf = (pid) => db.submissions.filter((s) => s.pid === pid && s.part != null);
+  function statsOf(pid) {
+    const s = subsOf(pid);
+    const ac = s.filter((x) => x.verdict === 'AC').length;
+    if (ON.on) { const g = ON.stats.get(pid) || { total: 0, ac: 0 }; return { total: g.total, ac: g.ac, solved: ac > 0, tried: s.length > 0, rate: g.total ? g.ac / g.total : null }; }
+    return { total: s.length, ac, solved: ac > 0, tried: s.length > 0, rate: s.length ? ac / s.length : null };
+  }
+
+  /* ───────── 표시 도우미 ───────── */
+
+  const VERDICT = { AC: '맞았습니다!!', WA: '틀렸습니다', SIGFIG: '유효숫자 오류', FORMAT: '형식 오류' };
+  const TYPE = { numeric: '주관식', formula: '주관식', text: '주관식', reaction: '반응식', structure: '구조식', choice: '객관식', multi: '소문항' };
+  const GRADING = { numeric: '수치 채점', formula: '화학식 채점', text: '단어·문장 채점', reaction: '반응식 채점', structure: '구조식 채점' };
+
+  /* 본문 표기: 빈 줄 = 문단, ^{..} 위첨자, _{..} 아래첨자, **굵게**, \ce{H2SO4} 화학식 */
+  function renderStatement(src) {
+    return String(src).split(/\n\s*\n/).map((para) => {
+      const chunks = [];
+      // LaTeX: $$...$$ (block), $...$ (inline), \$ = literal dollar
+      let html = para.replace(/\\\$/g, '\u0001').replace(/\$\$([\s\S]+?)\$\$|\$([^$\n]+?)\$/g, (m, blk, inl) => { chunks.push(texHtml(blk != null ? blk : inl, blk != null)); return '\u0000' + (chunks.length - 1) + '\u0000'; });
+      html = html.replace(/!\[([^\]]*)\]\(([\w\-./]+\.(?:png|jpe?g|webp|gif))\)/g, (m, alt, src) => { chunks.push(`<img class="simg" src="${esc(src)}" alt="${esc(alt)}" loading="lazy">`); return '\u0000' + (chunks.length - 1) + '\u0000'; });
+      html = html.replace(/\\smiles\{([^{}]+)\}/g, (m, sm) => { chunks.push(molSvg(sm, 240, 170, 'smol')); return '\u0000' + (chunks.length - 1) + '\u0000'; });
+      html = html.replace(/\\ce\{([^{}]*(?:\{[^{}]*\}[^{}]*)*)\}/g, (m, f) => { chunks.push(J.toHtml(f, true)); return '\u0000' + (chunks.length - 1) + '\u0000'; });
+      html = esc(html)
+        .replace(/\^\{([^{}]*)\}/g, '<sup>$1</sup>')
+        .replace(/_\{([^{}]*)\}/g, '<sub>$1</sub>')
+        .replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>')
+        .replace(/\n/g, '<br>')
+        .replace(/\u0000(\d+)\u0000/g, (m, k) => chunks[+k]).replace(/\u0001/g, '$');
+      return '<p>' + html + '</p>';
+    }).join('');
+  }
+
+  /* LaTeX → HTML (KaTeX). 불러오지 못했거나 오류면 원문 그대로 */
+  function texHtml(src, display) {
+    if (!window.katex) return '<code>' + esc(src) + '</code>';
+    try { return katex.renderToString(src, { displayMode: display, throwOnError: false, strict: 'ignore', output: 'html' }); }
+    catch (e) { return '<code>' + esc(src) + '</code>'; }
+  }
+
+  /* SMILES → SVG 그림 (OpenChemLib). 실패하면 SMILES 글자 그대로 */
+  let svgN = 0;
+  function molSvg(smiles, w, h, cls) {
+    try {
+      if (!window.OCL) throw new Error('no OCL');
+      const m = /M\s+END/.test(smiles) ? OCL.Molecule.fromMolfile(smiles) : OCL.Molecule.fromSmiles(String(smiles).trim());
+      if (!m.getAllAtoms()) return '–';
+      const svg = m.toSVG(w, h, 'm' + (++svgN), { autoCrop: true, autoCropMargin: 6, suppressChiralText: true });
+      return `<span class="${cls || 'mol'}" title="${esc(m.toIsomericSmiles())}">${svg}</span>`;
+    } catch (e) { return '<code>' + esc(smiles) + '</code>'; }
+  }
+
+  /* OpenChemLib 그리기 편집기. getValue()는 SMILES(빈 그림이면 '') */
+  function structEditor(el, smiles) {
+    if (!window.OCL) { el.innerHTML = '<p class="err">구조 편집기(OpenChemLib)를 불러오지 못했습니다. SMILES를 직접 입력하세요.</p><input type="text" class="tin" aria-label="SMILES">'; const t = el.querySelector('input'); t.value = smiles || ''; return { getValue: () => t.value.trim(), setValue: (v) => { t.value = v; }, focus: () => t.focus(), clear: () => { t.value = ''; } }; }
+    el.classList.add('oclwrap');
+    const ed = new OCL.CanvasEditor(el, { initialMode: 'molecule' });
+    const api = {
+      ed,
+      getValue() { const m = ed.getMolecule(); return m.getAllAtoms() ? m.toIsomericSmiles() : ''; },
+      setValue(v) { try { ed.setMolecule(v ? OCL.Molecule.fromSmiles(v) : new OCL.Molecule(0, 0)); } catch (e) { ed.clearAll(); } },
+      clear() { ed.clearAll(); },
+      focus() {},
+    };
+    if (smiles) api.setValue(smiles);
+    return api;
+  }
+
+  const ansHtml = (p, a) => (p && p.type === 'multi' ? (Array.isArray(a) ? a : [a]).map((x, i) => `<span class="pa"><span class="pl">${esc((p.parts[i] || {}).label || partLabel(i))}</span> ${x ? ansHtml(p.parts[i], x) : '–'}</span>`).join(' ')
+    : p && p.type === 'choice' ? String(a).split(',').map((x) => J.CIRCLED[+x - 1] || esc(x)).join('') : p && p.type === 'text' ? esc(a)
+    : p && p.type === 'structure' ? molSvg(a, 120, 70, 'mol sm') : J.toHtml(a, p && (p.type === 'formula' || p.type === 'reaction')));
+  const subHtml = (p, x) => (x.part != null && p && p.type === 'multi' && p.parts[x.part]
+    ? `<span class="pa"><span class="pl">${esc(p.parts[x.part].label)} · 묶기 전 기록</span> ${ansHtml(p.parts[x.part], x.answer)}</span>`
+    : x.migrated ? '<span class="sub">묶기 전 문항을 모두 맞힘</span>' : ansHtml(p, x.answer));
+  const pct = (x) => (x == null ? '–' : (Math.round(x * 1000) / 10) + '%');
+  const fmtNum = (x) => String(+(+x).toPrecision(6));
+  function fmtTime(t) {
+    const d = new Date(t);
+    const z = (n) => String(n).padStart(2, '0');
+    return `${d.getFullYear()}-${z(d.getMonth() + 1)}-${z(d.getDate())} ${z(d.getHours())}:${z(d.getMinutes())}:${z(d.getSeconds())}`;
+  }
+
+  function xpHtml(before) {
+    const after = levelInfo(myXp());
+    return `<div class="xpgain">+${after.xp - before.xp} XP${after.L > before.L ? ` · 레벨 업! Lv ${before.L} → Lv ${after.L}` : ''}</div>`;
+  }
+
+  function metaHtml(p) {
+    const s = statsOf(p.id);
+    const tags = p.tags.map((t) => tagBtn(t)).join('') || '–';
+    return `<table class="info"><thead><tr><th>난이도</th><th>유형</th><th>제출</th><th>정답</th><th>정답 비율</th><th class="hide-s">태그</th></tr></thead>
+      <tbody><tr><td>${diffBadge(p)} ${diffOf(p).xp} XP</td><td>${TYPE[p.type]}</td><td>${s.total}</td><td>${s.ac}</td><td>${pct(s.rate)}</td><td class="hide-s">${tags}</td></tr></tbody></table>`;
+  }
+
+  function criteriaHtml(p) {
+    if (p.type === 'multi') {
+      return `<p><b>소문항 ${p.parts.length}개</b>. 답안 칸마다 따로 채점하고, <b>모든 칸이 맞아야</b> 정답이다. 틀리면 몇 칸이 맞았는지 알려 준다.</p>` +
+        p.parts.map((q) => `<div class="pcrit"><div class="pcl">${esc(q.label)} · ${TYPE[q.type]}</div>${criteriaHtml(q)}</div>`).join('');
+    }
+    if (p.type === 'text') {
+      const rules = ['앞뒤 공백과 끝 문장부호(. ! ?)는 무시', p.text.ignoreSpace ? '띄어쓰기 무시' : '띄어쓰기는 한 칸으로 맞춰 비교', p.text.ignoreCase ? '영문 대소문자 무시' : '영문 대소문자 구별'];
+      return `<p><b>주관식 · 단어·문장 채점</b>. 정답으로 등록된 표현 ${p.answers.length}개 중 하나와 같으면 정답이다.</p><p>${rules.join(' · ')}.</p>`;
+    }
+    if (p.type === 'reaction') {
+      return `<p><b>주관식 · 반응식 채점</b>. 비교 기준: ${esc(J.REACTION_MODES[p.reaction.mode])}</p>
+        <p>화학종의 순서, 상태 표시 (s)·(l)·(g)·(aq), 화살표 모양(→, ⇌)은 구별하지 않는다. 반응물과 생성물 쪽은 구별한다. 화학종은 원소 조성과 전하로 비교한다.</p>
+        <p>입력 예: <code>2H2 + O2 → 2H2O</code>, <code>Cu²⁺ + 2e⁻ → Cu</code>. 분수 계수는 <code>1/2</code>로 쓴다.</p>`;
+    }
+    if (p.type === 'structure') {
+      return `<p><b>주관식 · 구조식 채점</b>. 아래 편집기에 구조를 그려 제출한다. 그린 모양·방향·원자 배치와 무관하게, 같은 분자(정규화한 구조)이면 정답이다.</p>
+        <p>수소는 생략해도 된다(암시적 수소). 형식 전하·동위원소는 비교한다. ${p.structure.stereo ? '입체 정보(쐐기 결합, cis/trans)도 비교한다.' : '입체 정보(쐐기, cis/trans)는 무시한다.'}</p>
+        <p><b>그리는 법</b>: 결합 도구로 빈 곳이나 원자에서 끌면 결합이 생긴다. 이미 있는 결합을 다시 누르면 이중·삼중 결합이 된다. 왼쪽 원소 버튼(C, N, O …)을 고른 뒤 원자를 누르면 원소가 바뀐다. +/− 버튼은 형식 전하, 고리 버튼은 고리를 그린다. 되돌리기는 화살표 아이콘.</p>`;
+    }
+    if (p.type === 'choice') return p.choice.multi
+      ? `<p><b>객관식 · 모두 고르기</b>: 보기 ${p.choice.count}개 중 옳은 것을 <b>모두</b> 고른다. 고른 번호의 묶음이 정답과 정확히 같아야 정답이다(하나라도 빠지거나 더하면 오답). 버튼을 눌러 켜고 끈다.</p>`
+      : `<p><b>객관식</b>: 보기 ${p.choice.count}개 중 정답 번호 하나를 고른다. 버튼을 누르거나 숫자 키 1~${p.choice.count}를 쓴다.</p>`;
+    if (p.type === 'formula') {
+      return `<p><b>주관식 · 화학식 채점</b>. 비교 기준: ${esc(J.FORMULA_MODES[p.formula.mode])}</p>
+        <p>원소 순서·아래첨자 입력 방식(H<sub>2</sub>, H2, H₂)·수화물 점 기호는 구별하지 않는다. 전하는 항상 비교한다.</p>`;
+    }
+    const n = p.numeric;
+    const parts = [];
+    if (n.relTol) parts.push(`${fmtNum(n.relTol * 100)}% × |정답|`);
+    if (n.absTol) parts.push(fmtNum(n.absTol));
+    const rule = parts.length ? `|입력 − 정답| ≤ ${parts.length > 1 ? 'max(' + parts.join(', ') + ')' : parts[0]}` : '정답과 정확히 같은 값';
+    return `<p><b>주관식 · 수치 채점</b></p><p><b>허용 범위</b>: <code>${rule}</code></p>
+      ${n.sigFigs ? `<p><b>유효숫자</b>: ${n.sigFigs}개로 입력해야 한다. 값이 맞아도 개수가 다르면 ‘유효숫자 오류’.</p>` : ''}
+      <p>6.02×10<sup>23</sup>, 6.02E23 모두 같은 값으로 읽는다. 사칙연산식도 입력할 수 있다.</p>`;
+  }
+
+  /* 편집기 아래에 "이렇게 읽었다"를 보여 준다 */
+  function interpret(type, val) {
+    if (!val || type === 'choice' || type === 'text') return '';
+    try {
+      if (type === 'structure') return '';
+      if (type === 'reaction') {
+        const r = J.parseReaction(val);
+        const side = (sd) => sd.map((t) => (t.coef[0] === 1 && t.coef[1] === 1 ? '' : t.coef[1] === 1 ? t.coef[0] : t.coef[0] + '/' + t.coef[1]) + J.toHtml(t.exact, true)).join(' + ');
+        const bad = J.reactionImbalance(r);
+        return `해석: ${side(r.sides[0])} ${r.arrow === '->' || r.arrow === '→' || r.arrow === '⟶' ? '→' : '⇌'} ${side(r.sides[1])} <span class="hide-s">${bad.length ? '(<span class="err">' + esc(bad.map((k) => (k === 'charge' ? '전하' : k)).join(', ')) + ' 불균형</span>)' : '(원자·전하 균형 맞음)'}</span>`;
+      }
+      if (type === 'formula') {
+        const f = J.parseFormula(val);
+        const comp = [...f.counts].map(([k, n]) => `${k} ${n}`).join(', ');
+        return `해석: ${J.toHtml(f.exact, true)} <span class="hide-s">(${esc(comp)}${f.charge ? ', 전하 ' + (f.charge > 0 ? '+' : '−') + Math.abs(f.charge) : ''})</span>`;
+      }
+      const r = J.parseNumber(val);
+      return `해석: ${J.numberHtml(r.value)}${r.sig ? ` <span class="hide-s">(유효숫자 ${r.sig.min === r.sig.max ? r.sig.min : r.sig.min + '~' + r.sig.max}개)</span>` : ''}`;
+    } catch (e) {
+      return `<span class="err">${esc(e.message)}</span>`;
+    }
+  }
+
+  /* ───────── 화면: 문제 목록 ───────── */
+
+  /* 목록 필터 상태. 같은 분류 안에서는 하나라도 맞으면(OR), 분류끼리는 모두 맞아야(AND) 보인다 */
+  const F = { q: '', diffs: new Set(), kinds: new Set(), tags: new Set(), status: '', set: '' };
+  const KINDS = { subj: '주관식', reaction: '반응식', structure: '구조식', choice: '객관식', multi: '소문항' };
+  const STATUS = { solved: '해결', tried: '시도했지만 못 푼', fresh: '안 푼' };
+  const kindOf = (p) => (['choice', 'reaction', 'structure', 'multi'].includes(p.type) ? p.type : 'subj');
+  function matches(p, except) {
+    const q = F.q.trim().toLowerCase();
+    if (q && !(String(p.id) === q || String(p.id).startsWith(q) || p.title.toLowerCase().includes(q) || p.source.toLowerCase().includes(q) || p.tags.some((t) => t.toLowerCase().includes(q)))) return false;
+    if (except !== 'set' && F.set && p.set !== F.set) return false;
+    if (except !== 'diffs' && F.diffs.size && !F.diffs.has(p.difficulty)) return false;
+    if (except !== 'kinds' && F.kinds.size && !F.kinds.has(kindOf(p))) return false;
+    if (except !== 'tags' && F.tags.size && !p.tags.some((t) => F.tags.has(t))) return false;
+    if (F.status) {
+      const s = statsOf(p.id);
+      const st = s.solved ? 'solved' : s.total ? 'tried' : 'fresh';
+      if (st !== F.status) return false;
+    }
+    return true;
+  }
+  /* 태그·난이도를 눌렀을 때: 그 조건 하나만 남기고 목록으로 */
+  function showOnly(kind, val) {
+    F.q = ''; F.diffs.clear(); F.kinds.clear(); F.tags.clear(); F.status = ''; F.set = ''; F.page = 0;
+    if (kind === 'tag') F.tags.add(val); else F.diffs.add(+val);
+    if (location.hash === '#problems') route(); else location.hash = 'problems';
+  }
+  document.addEventListener('click', (e) => {
+    const t = e.target.closest('[data-tag],[data-diff]');
+    if (!t || t.closest('#filters')) return;
+    e.preventDefault();
+    if (t.dataset.tag) showOnly('tag', t.dataset.tag); else showOnly('diff', t.dataset.diff);
+  });
+  const tagBtn = (t, extra = '') => `<button type="button" class="tag ${extra}" data-tag="${esc(t)}" title="‘${esc(t)}’ 태그 문제 모두 보기">${esc(t)}</button>`;
+
+  function viewList() {
+    const solved = db.problems.filter((p) => statsOf(p.id).solved).length;
+    const v = levelInfo(myXp());
+    view.innerHTML = `
+      <h1>문제</h1>
+      <p class="sub">전체 ${db.problems.length}문제 · 해결 ${solved}문제 · 제출 ${db.submissions.length}회</p>
+      <div class="lvcard">
+        <div class="lvnum">Lv ${v.L}</div>
+        <div class="lvbody"><div class="row" style="justify-content:space-between"><b>${v.xp} XP</b><span class="sub" style="margin:0">다음 레벨까지 ${v.hi - v.xp} XP</span></div>
+          <div class="xpbar big"><i style="width:${Math.round(v.frac * 100)}%"></i></div>
+          <div class="dlegend">${DIFFS.map((d) => `<span>${diffLabel(d)} <span class="sub" style="margin:0">${d.desc} · ${d.xp} XP</span></span>`).join('')}</div></div>
+      </div>
+      ${storageOk ? '' : '<p class="warn">이 브라우저에서는 저장소를 쓸 수 없어, 새로 고치면 내용이 사라집니다. <a href="#data">데이터</a>에서 내보내기 하세요.</p>'}
+      <div class="tools">
+        <input type="search" id="q" placeholder="문제 번호, 제목, 출처, 태그로 검색" value="${esc(F.q)}" aria-label="문제 검색" style="flex:1 1 240px">
+        <a class="btn pri adm" href="#new">문제 만들기</a>
+      </div>
+      <div id="filters" class="filters"></div>
+      <div id="tbl"></div>`;
+    const chip = (group, val, label, on, n, cls = '') =>
+      `<button type="button" class="chip ${cls} ${on ? 'on' : ''}" aria-pressed="${on}" data-g="${group}" data-v="${esc(val)}">${label}${n != null ? ` <span class="cnt">${n}</span>` : ''}</button>`;
+    const draw = () => {
+      // 칩 옆 숫자: 다른 조건은 그대로 두고 그 칩을 골랐을 때 보일 문제 수
+      const count = (group, test) => db.problems.filter((p) => matches(p, group) && test(p)).length;
+      const any = F.q || F.diffs.size || F.kinds.size || F.tags.size || F.status || F.set;
+      const tagChips = Object.entries(TX.TAXO).map(([m, subs]) => `<div class="tgroup">${chip('tags', m, esc(m), F.tags.has(m), count('tags', (p) => p.tags.includes(m)), 'major')}${subs.map((t) => { const n = count('tags', (p) => p.tags.includes(t)); return n || F.tags.has(t) ? chip('tags', t, esc(t), F.tags.has(t), n) : ''; }).join('')}</div>`).join('');
+      document.getElementById('filters').innerHTML = `
+        <div class="frow"><span class="flbl">난이도</span><div class="chips">${DIFFS.map((d) => chip('diffs', d.k, `<span class="dot ${d.c}"></span>${d.name}`, F.diffs.has(d.k), count('diffs', (p) => p.difficulty === d.k))).join('')}</div></div>
+        <div class="frow"><span class="flbl">유형</span><div class="chips">${Object.entries(KINDS).map(([k, n]) => chip('kinds', k, n, F.kinds.has(k), count('kinds', (p) => kindOf(p) === k))).join('')}
+          <span class="fsep"></span>${Object.entries(STATUS).map(([k, n]) => chip('status', k, n, F.status === k)).join('')}</div></div>
+        <div class="frow"><span class="flbl">구분</span><div class="chips">${Object.entries(SETS).map(([k, n]) => chip('set', k, n, F.set === k, count('set', (p) => p.set === k))).join('')}</div></div>
+        <div class="frow"><span class="flbl">분야</span><div class="chips tchips">${tagChips}</div></div>`;
+      const rows = db.problems.filter((p) => matches(p));
+      // 쪽 나누기: 한 쪽에 100문제
+      const PG = 100, pages = Math.max(1, Math.ceil(rows.length / PG));
+      F.page = Math.min(Math.max(0, F.page || 0), pages - 1);
+      const shown = rows.slice(F.page * PG, (F.page + 1) * PG);
+      const pager = pages > 1 ? `<nav class="pager" aria-label="쪽">${Array.from({ length: pages }, (_, i) =>
+        `<button type="button" class="pg ${i === F.page ? 'on' : ''}" data-pg="${i}" aria-current="${i === F.page ? 'page' : 'false'}">${i + 1}</button>`).join('')}</nav>` : '';
+      document.getElementById('tbl').innerHTML = `
+        <p class="sub fsum">${any ? `조건에 맞는 문제 <b>${rows.length}</b>개 · <button type="button" class="linkbtn" id="clr">조건 모두 해제</button>` : `문제 ${rows.length}개`}</p>` + (rows.length ? `
+        <table><thead><tr><th class="n">번호</th><th>난이도</th><th>제목</th><th class="hide-s">유형</th><th class="n hide-s">제출</th><th class="n hide-s">정답</th><th class="n">정답 비율</th></tr></thead><tbody>
+        ${shown.map((p) => { const s = statsOf(p.id); return `
+          <tr class="${s.solved ? 'solved' : s.total ? 'tried' : ''}">
+            <td class="n"><a href="#p-${p.id}">${p.id}</a></td>
+            <td>${diffBadge(p)}</td>
+            <td>${p.set === 'main' ? '<span class="setb main" title="본 문제">본</span> ' : ''}<a href="#p-${p.id}">${esc(p.title)}</a>${s.solved ? ' <span class="badge AC">해결</span>' : ''} <span class="hide-s">${p.tags.map((t) => tagBtn(t, F.tags.has(t) ? 'on' : '')).join('')}</span></td>
+            <td class="hide-s">${TYPE[p.type]}</td><td class="n hide-s">${s.total}</td><td class="n hide-s">${s.ac}</td><td class="n">${pct(s.rate)}</td></tr>`; }).join('')}
+        </tbody></table>${pager}` : '<p class="sub">조건에 맞는 문제가 없습니다.</p>');
+      document.querySelectorAll('#tbl .pg').forEach((b) => { b.onclick = () => { F.page = +b.dataset.pg; draw(); document.getElementById('tbl').scrollIntoView({ block: 'start' }); }; });
+      const clr = document.getElementById('clr');
+      if (clr) clr.onclick = () => { F.q = ''; F.diffs.clear(); F.kinds.clear(); F.tags.clear(); F.status = ''; F.set = ''; F.page = 0; document.getElementById('q').value = ''; draw(); };
+    };
+    draw();
+    document.getElementById('q').addEventListener('input', (e) => { F.q = e.target.value; F.page = 0; draw(); });
+    document.getElementById('filters').addEventListener('click', (e) => {
+      const c = e.target.closest('.chip');
+      if (!c) return;
+      const { g, v: val } = c.dataset;
+      if (g === 'status') F.status = F.status === val ? '' : val;
+      else if (g === 'set') F.set = F.set === val ? '' : val;
+      else {
+        const set = F[g];
+        const key = g === 'diffs' ? +val : val;
+        set.has(key) ? set.delete(key) : set.add(key);
+      }
+      F.page = 0;
+      draw();
+    });
+  }
+
+  /* 머리말 검색: 있는 문제 번호면 바로 이동, 아니면 목록에서 검색 */
+  document.getElementById('hsearch').addEventListener('submit', (e) => {
+    e.preventDefault();
+    const inp = document.getElementById('hq');
+    const q = inp.value.trim();
+    if (/^\d+$/.test(q) && getP(q)) { location.hash = 'p-' + q; inp.value = ''; return; }
+    F.q = q; F.diffs.clear(); F.kinds.clear(); F.tags.clear(); F.status = ''; F.set = '';
+    inp.value = '';
+    if (location.hash === '#problems') route(); else location.hash = 'problems';
+  });
+
+  /* ───────── 화면: 문제 풀이 ───────── */
+
+  /* 답안 칸 하나를 만든다. slot 안의 .ed 자리에 유형별 입력기를 넣고 {getValue, focus, natural}을 돌려준다 */
+  function mountAnswer(slot, part, onEnter, single) {
+    const edEl = slot.querySelector('.ed');
+    const interpEl = slot.querySelector('.interp');
+    if (part.type === 'text') {
+      const tin = document.createElement('input');
+      tin.type = 'text'; tin.className = 'tin ed'; if (edEl.id) tin.id = edEl.id; tin.autocomplete = 'off'; tin.placeholder = '답을 입력하세요';
+      tin.setAttribute('aria-label', (part.label ? part.label + ' ' : '') + '답 입력');
+      edEl.replaceWith(tin);
+      tin.addEventListener('keydown', (e) => { if (e.key === 'Enter' && !e.isComposing) { e.preventDefault(); onEnter(); } });
+      interpEl.remove();
+      return { getValue: () => tin.value.trim(), focus: () => tin.focus() };
+    }
+    if (part.type === 'structure') {
+      edEl.classList.add('sted');
+      interpEl.remove();
+      return structEditor(edEl);
+    }
+    if (part.type === 'choice') {
+      let picked = '';
+      const many = !!part.choice.multi;
+      const chosen = new Set();
+      edEl.classList.add('choices');
+      edEl.setAttribute('role', many ? 'group' : 'radiogroup');
+      edEl.setAttribute('aria-label', (part.label ? part.label + ' ' : '') + '정답 번호');
+      const withText = part.choice.options.some(Boolean);
+      if (withText) edEl.classList.add('withtext');
+      edEl.innerHTML = Array.from({ length: part.choice.count }, (_, i) =>
+        `<button type="button" class="cbtn${many ? ' many' : ''}" role="${many ? 'checkbox' : 'radio'}" aria-checked="false" data-n="${i + 1}"><span class="cn">${J.CIRCLED[i]}</span>${withText ? `<span class="ct">${renderStatement(part.choice.options[i]).slice(3, -4)}</span>` : ''}</button>`).join('');
+      const pick = (n) => {
+        if (many) { const k = +n; chosen.has(k) ? chosen.delete(k) : chosen.add(k); picked = [...chosen].sort((a, b) => a - b).join(','); }
+        else picked = String(n);
+        edEl.querySelectorAll('.cbtn').forEach((b) => b.setAttribute('aria-checked', String(many ? chosen.has(+b.dataset.n) : b.dataset.n === picked)));
+      };
+      edEl.addEventListener('click', (e) => { const b = e.target.closest('.cbtn'); if (b) pick(b.dataset.n); });
+      if (single) {
+        viewKeys = (e) => {
+          if (e.target.closest('input,textarea,select') || e.ctrlKey || e.metaKey || e.altKey) return;
+          if (/^[1-9]$/.test(e.key) && +e.key <= part.choice.count) pick(e.key);
+          else if (e.key === 'Enter' && !e.target.closest('button,a')) onEnter();
+        };
+      }
+      interpEl.remove();
+      return { getValue: () => picked, focus: () => { const b = edEl.querySelector('.cbtn'); if (!single && b) b.focus({ preventScroll: true }); } };
+    }
+    const ed = new NaturalEditor(edEl, {
+      mode: part.type,
+      label: (part.label ? part.label + ' ' : '') + '답 입력',
+      placeholder: part.type === 'formula' ? '예: H2SO4, SO4²⁻' : part.type === 'reaction' ? '예: 2H2 + O2 → 2H2O' : '예: 6.02×10²³',
+      onChange: (v) => { interpEl.innerHTML = interpret(part.type, v); },
+      onEnter,
+    });
+    ed.natural = true;
+    return ed;
+  }
+
+  /* ───────── 답안 창 열고 닫기 ─────────
+     넓은 화면: 오른쪽 칸(기본 열림, 상태 기억). 좁은 화면: 오른쪽에서 밀려 나오는 창(기본 닫힘).
+     단축키: Ctrl+Shift (Mac은 ⌘+Shift)를 눌렀다 떼면 열고 닫는다. 오른쪽 가장자리 화살표로도 연다. */
+  const PANEL_KEY = 'chem-oj:panel';
+  const narrow = window.matchMedia('(max-width: 900px)');
+  const panelState = { wide: localStorage.getItem(PANEL_KEY) !== 'closed', narrow: false };
+  const isMac = /Mac|iPhone|iPad|iPod/.test(navigator.platform || navigator.userAgent);
+  const SHORT = isMac ? '⌘+Shift' : 'Ctrl+Shift';
+  function panelOpen() { return narrow.matches ? panelState.narrow : panelState.wide; }
+  function applyPanel(focus) {
+    const g = document.querySelector('.pgrid');
+    if (!g) return;
+    const open = panelOpen();
+    g.classList.toggle('closed', !open);
+    g.classList.toggle('drawer', narrow.matches);
+    document.body.classList.toggle('drawer-open', open && narrow.matches);
+    const tab = document.getElementById('popen');
+    if (tab) tab.setAttribute('aria-expanded', String(open));
+    const panel = document.getElementById('panel');
+    if (panel) panel.setAttribute('aria-hidden', String(!open));
+    if (open && focus && g.focusFirst) g.focusFirst();
+    if (!open && panel && panel.contains(document.activeElement)) document.activeElement.blur();
+  }
+  function setPanel(open, focus) {
+    if (narrow.matches) panelState.narrow = open;
+    else { panelState.wide = open; try { localStorage.setItem(PANEL_KEY, open ? 'open' : 'closed'); } catch (e) { /* 저장 불가 */ } }
+    applyPanel(focus);
+  }
+  const togglePanel = () => setPanel(!panelOpen(), true);
+  narrow.addEventListener ? narrow.addEventListener('change', () => applyPanel(false)) : narrow.addListener(() => applyPanel(false));
+  // Ctrl+Shift만 눌렀다 뗐을 때(다른 키 없이)만 반응한다. Ctrl+Shift+T 같은 브라우저 단축키와 겹치지 않게.
+  let combo = false;
+  document.addEventListener('keydown', (e) => {
+    const mod = e.key === 'Control' || e.key === 'Meta' || e.key === 'Shift';
+    if (!mod) { combo = false; return; }
+    const ctl = isMac ? e.metaKey || e.ctrlKey : e.ctrlKey || e.metaKey;
+    combo = ctl && e.shiftKey && !e.altKey;
+  }, true);
+  document.addEventListener('keyup', (e) => {
+    if (!combo) return;
+    if (e.key === 'Control' || e.key === 'Meta' || e.key === 'Shift') {
+      combo = false;
+      if (document.querySelector('.pgrid')) { e.preventDefault(); togglePanel(); }
+    }
+  }, true);
+  window.addEventListener('blur', () => { combo = false; });
+
+  /* 찍기 방지(감점 없음): 객관식이 들어 있는 문제를 못 맞힌 상태에서 연속으로 틀리면 대기 시간이 늘어난다 */
+  const COOL = [0, 10, 30, 60, 120, 300];
+  const hasChoice = (p) => p.type === 'choice' || (p.type === 'multi' && p.parts.some((q) => q.type === 'choice'));
+  function cooldownLeft(p) {
+    if (!hasChoice(p)) return 0;
+    const subs = subsOf(p.id);
+    if (subs.some((x) => x.verdict === 'AC')) return 0;
+    const streak = subs.length;
+    if (!streak) return 0;
+    const wait = COOL[Math.min(streak, COOL.length - 1)] * 1000;
+    return Math.max(0, Math.ceil((subs[subs.length - 1].at + wait - Date.now()) / 1000));
+  }
+
+  function viewProblem(id) {
+    const p = getP(id);
+    if (!p) { view.innerHTML = '<h1>문제를 찾을 수 없습니다</h1><p><a href="#problems">문제 목록으로</a></p>'; return; }
+    panelState.narrow = false;
+    const s = statsOf(p.id);
+    const parts = p.type === 'multi' ? p.parts : [p];
+    const multi = p.type === 'multi';
+    const unitHtml = (q) => (q.type === 'numeric' && q.numeric.unit ? `<span class="unit">${renderStatement(q.numeric.unit).slice(3, -4)}</span>` : '');
+    view.innerHTML = `
+      <div class="pgrid">
+        <section class="pmain">
+          <h1><span class="pid">${p.id}번</span> ${diffBadge(p)} ${esc(p.title)} ${s.solved ? '<span class="badge AC">해결</span>' : ''}</h1>
+          <p class="psrc"><span class="setb ${p.set}">${SETS[p.set]}</span>${p.source ? ` 출처: ${esc(p.source)}` : ''}</p>
+          <div id="meta">${metaHtml(p)}</div>
+          <h2 class="sec">문제</h2>
+          <div class="stmt">${renderStatement(p.statement)}</div>
+          <h2 class="sec">채점 기준</h2>
+          <div class="crit">${criteriaHtml(p)}${hasChoice(p) ? `<p class="cool">찍기 방지: 객관식이 들어 있는 문제는 틀릴 때마다 다시 제출하기까지 기다리는 시간이 늘어납니다 (${COOL.slice(1).map((x) => x < 60 ? x + '초' : x / 60 + '분').join(' → ')}). 맞히면 사라집니다.</p>` : ''}</div>
+          <h2 class="sec">해설</h2>
+          <div class="sol" id="sol"></div>
+          <div class="row" style="margin-top:18px">
+            <a class="btn ghost adm" href="#edit-${p.id}">수정</a>
+            <button class="btn ghost danger adm" id="del" type="button">삭제</button>
+            <a class="btn ghost" href="#status-${p.id}">이 문제 채점 현황</a>
+          </div>
+        </section>
+        <button type="button" class="popen" id="popen" aria-controls="panel" title="답안 창 열기 (${SHORT})"><span aria-hidden="true">◀</span><span class="pt">답안</span></button>
+        <section class="panel" id="panel" aria-label="답안 제출">
+          <div class="phead"><h2 class="sec">답안 제출</h2>
+            <button type="button" class="pclose" id="pclose" title="답안 창 닫기 (${SHORT})" aria-label="답안 창 닫고 문제 보기"><span class="pct">문제 보기</span> <span aria-hidden="true">▶</span></button></div>
+          <p class="pkey hide-s">${SHORT}로 이 창을 열고 닫을 수 있습니다.</p>
+          <div id="slots">${parts.map((q, i) => `
+            <div class="slot${multi ? ' multi' : ''}" data-i="${i}">
+              ${multi ? `<div class="slab"><b>${esc(q.label)}</b> <span class="sub">${TYPE[q.type]}</span><span class="sv"></span></div>` : ''}
+              <div class="row"><div class="ed"${multi ? "" : " id=\"ed\""}></div>${unitHtml(q)}</div>
+              <div class="interp" aria-live="polite"></div>
+            </div>`).join('')}</div>
+          <div class="keypad" id="kp"></div>
+          <div class="row" style="margin-top:12px"><button class="btn pri" id="go" type="button" style="flex:1">제출 (Enter)</button></div>
+          <div id="result" aria-live="polite"></div>
+          <h2 class="sec">내 제출</h2>
+          <div id="mine"></div>
+        </section>
+      </div>`;
+
+    const slots = [...document.querySelectorAll('#slots .slot')];
+    const editors = parts.map((q, i) => mountAnswer(slots[i], q, () => submit(), !multi));
+    const firstNatural = editors.find((e) => e.natural);
+    if (firstNatural) { NaturalEditor.active = firstNatural; Keypad.mount(document.getElementById('kp')); }
+    else document.getElementById('kp').remove();
+    const grid = document.querySelector('.pgrid');
+    grid.editors = editors;
+    grid.focusFirst = () => { const e = editors.find((x, i) => !x.getValue()) || editors[0]; e.focus(); };
+
+    document.getElementById('popen').addEventListener('click', () => setPanel(true, true));
+    document.getElementById('pclose').addEventListener('click', () => setPanel(false, false));
+
+    const drawSol = () => {
+      const solved = statsOf(p.id).solved;
+      if (ON.on && solved && !p._sol) {
+        document.getElementById('sol').innerHTML = '<p class="sub">해설을 불러오는 중…</p>';
+        sb.rpc('get_solution', { pid: p.id }).then(({ data }) => { p.solution = data || ''; p._sol = true; if (document.getElementById('sol')) drawSol(); });
+        return;
+      }
+      document.getElementById('sol').innerHTML = !solved
+        ? `<p class="locked">🔒 이 문제를 맞히면 해설을 볼 수 있습니다.${p.solution || ON.on ? '' : ' (아직 등록된 해설은 없습니다)'}</p>`
+        : p.solution ? `<div class="stmt">${renderStatement(p.solution)}</div>` : `<p class="sub">아직 등록된 해설이 없습니다. <a href="#edit-${p.id}">수정</a>에서 추가할 수 있습니다.</p>`;
+    };
+    drawSol();
+    // 찍기 방지: 남은 대기 시간을 버튼에 표시
+    const goBtn = document.getElementById('go');
+    let coolTimer = null;
+    const drawCool = () => {
+      const left = cooldownLeft(p);
+      goBtn.disabled = left > 0;
+      goBtn.textContent = left > 0 ? `${left}초 뒤에 다시 제출할 수 있습니다` : '제출 (Enter)';
+      clearTimeout(coolTimer);
+      if (left > 0) coolTimer = setTimeout(() => { if (goBtn.isConnected) drawCool(); }, 1000);
+    };
+    drawCool();
+    const drawMine = () => {
+      const mine = db.submissions.filter((x) => x.pid === p.id).slice(-8).reverse();
+      document.getElementById('mine').innerHTML = mine.length ? `<table><tbody>${mine.map((x) => `
+        <tr><td class="n">${x.id}</td><td class="ans">${subHtml(p, x)}</td><td class="v ${x.verdict}">${VERDICT[x.verdict]}</td></tr>`).join('')}</tbody></table>` : '<p class="sub">아직 제출하지 않았습니다.</p>';
+    };
+    drawMine();
+
+    let busy = false;
+    async function submit() {
+      if (busy) return;
+      const vals = editors.map((e) => e.getValue());
+      const empty = vals.findIndex((v) => !v);
+      if (!multi && empty === 0) { editors[0].focus(); return; }
+      if (multi && empty >= 0) {
+        document.getElementById('result').innerHTML = `<div class="verdict FORMAT"><b>빈 칸이 있습니다</b><small>${esc(parts[empty].label)} 칸을 채운 뒤 제출하세요.</small></div>`;
+        editors[empty].focus();
+        return;
+      }
+      const answer = multi ? vals : vals[0];
+      const wait = cooldownLeft(p);
+      if (wait > 0) { drawCool(); document.getElementById('result').innerHTML = `<div class="verdict FORMAT"><b>잠시 기다려 주세요</b><small>찍기 방지: ${wait}초 뒤에 다시 제출할 수 있습니다.</small></div>`; return; }
+      const before = levelInfo(myXp());
+      const firstSolve0 = !statsOf(p.id).solved;
+      let r, sub;
+      if (ON.on) {
+        if (!ON.user || !ON.profile) { document.getElementById('result').innerHTML = `<div class="verdict FORMAT"><b>${ON.user ? '닉네임을 먼저 정하세요' : '로그인이 필요합니다'}</b><small><a href="#login">${ON.user ? '닉네임 정하기' : '로그인 · 회원가입'}</a> 후 제출할 수 있습니다.</small></div>`; return; }
+        busy = true; goBtn.disabled = true; goBtn.textContent = '채점 중…';
+        const res = await gradeOnline(p.id, answer);
+        busy = false; goBtn.disabled = false; goBtn.textContent = '제출 (Enter)';
+        if (res.error) { document.getElementById('result').innerHTML = `<div class="verdict FORMAT"><b>제출하지 못했습니다</b><small>${esc(res.error)}</small></div>`; drawCool(); return; }
+        r = res;
+        sub = { id: res.id, pid: p.id, answer, verdict: res.verdict, at: Date.parse(res.at) || Date.now() };
+        if (res.parts) sub.parts = res.parts.map((x) => x.verdict);
+        if (res.solution != null) { p.solution = res.solution; p._sol = true; }
+        const g = ON.stats.get(p.id) || { total: 0, ac: 0 };
+        ON.stats.set(p.id, { total: g.total + 1, ac: g.ac + (res.verdict === 'AC' ? 1 : 0) });
+        db.submissions.push(sub);
+      } else {
+        r = J.grade(answer, p);
+        sub = { id: db.nextSid++, pid: p.id, answer, verdict: r.verdict, at: Date.now() };
+        if (multi) sub.parts = r.parts.map((x) => x.verdict);
+        db.submissions.push(sub);
+        save();
+      }
+      const firstSolve = r.verdict === 'AC' && firstSolve0;
+      if (multi) slots.forEach((sl, i) => { const v = r.parts[i].verdict; sl.dataset.v = v; sl.querySelector('.sv').innerHTML = ` <span class="v ${v}">${v === 'AC' ? '✓ 맞음' : '✗ ' + VERDICT[v]}</span>`; });
+      document.getElementById('result').innerHTML = `<div class="verdict ${r.verdict}"><b>${VERDICT[r.verdict]}</b>
+        <small>${r.message ? esc(r.message) : `제출 #${sub.id} · ${fmtTime(sub.at)}`}</small>${firstSolve ? xpHtml(before) : ''}</div>`;
+      drawMe();
+      drawMine();
+      document.getElementById('meta').innerHTML = metaHtml(p);
+      drawSol();
+      drawCool();
+      if (!multi) editors[0].focus();
+    }
+    document.getElementById('go').addEventListener('click', submit);
+
+    const del = document.getElementById('del');
+    del.addEventListener('click', () => {
+      if (!del.dataset.armed) { del.dataset.armed = '1'; del.textContent = '정말 삭제? 한 번 더 누르기'; setTimeout(() => { if (del.isConnected) { delete del.dataset.armed; del.textContent = '삭제'; } }, 4000); return; }
+      if (ON.on) { sb.from('problems').delete().eq('id', p.id).then(({ error }) => { if (error) { del.textContent = '삭제 실패: ' + error.message; return; } db.problems = db.problems.filter((x) => x.id !== p.id); location.hash = 'problems'; }); return; }
+      db.problems = db.problems.filter((x) => x.id !== p.id);
+      db.submissions = db.submissions.filter((x) => x.pid !== p.id);
+      save();
+      location.hash = 'problems';
+    });
+    applyPanel(false);
+    if (panelOpen() && !narrow.matches) editors[0].focus();
+  }
+
+  /* ───────── 화면: 채점 현황 ───────── */
+
+  function viewStatus(pid) {
+    const fv = statusVerdict;
+    let rows = db.submissions.slice().reverse();
+    if (pid) rows = rows.filter((s) => s.pid === +pid);
+    if (fv) rows = rows.filter((s) => s.verdict === fv);
+    const shown = rows.slice(0, 300);
+    view.innerHTML = `
+      <h1>채점 현황</h1>
+      <p class="sub">${ON.on ? '내 제출만 보입니다 · ' : ''}${pid ? `${+pid}번 문제 · <a href="#status">전체 보기</a> · ` : ''}${rows.length}건${rows.length > shown.length ? ' 중 최근 300건' : ''}</p>
+      <div class="tools">
+        <select id="fv" aria-label="결과로 거르기"><option value="">모든 결과</option>
+          ${Object.entries(VERDICT).map(([k, v]) => `<option value="${k}" ${fv === k ? 'selected' : ''}>${v}</option>`).join('')}</select>
+      </div>
+      ${shown.length ? `<div class="scroll"><table><thead><tr><th class="n">제출 번호</th><th>문제</th><th>결과</th><th>답</th><th class="hide-s">제출 시각</th></tr></thead><tbody>
+      ${shown.map((s) => { const p = getP(s.pid); return `<tr><td class="n">${s.id}</td>
+        <td><a href="#p-${s.pid}">${s.pid}</a><span class="hide-s"> ${p ? esc(p.title) : ''}</span></td>
+        <td class="v ${s.verdict}">${VERDICT[s.verdict]}</td><td class="ans">${subHtml(p, s)}</td><td class="hide-s">${fmtTime(s.at)}</td></tr>`; }).join('')}
+      </tbody></table></div>` : '<p class="sub">제출 기록이 없습니다.</p>'}`;
+    document.getElementById('fv').addEventListener('change', (e) => { statusVerdict = e.target.value; viewStatus(pid); });
+  }
+  let statusVerdict = '';
+
+  /* ───────── 화면: 문제 만들기·수정 ───────── */
+
+  function viewEdit(id) {
+    const orig = id ? getP(id) : null;
+    if (id && !orig) { view.innerHTML = '<h1>문제를 찾을 수 없습니다</h1>'; return; }
+    if (ON.on && orig && !orig._keys) {
+      view.innerHTML = '<p class="sub">정답을 불러오는 중…</p>';
+      loadKeys(orig).then(() => { if (location.hash === '#edit-' + orig.id) viewEdit(id); }).catch((e) => { view.innerHTML = `<p class="err">${esc(e.message || e)}</p>`; });
+      return;
+    }
+    const p = orig ? JSON.parse(JSON.stringify(orig)) : normalizeProblem({ type: 'numeric', answers: [], numeric: { relTol: 0.01 } });
+    view.innerHTML = `
+      <h1>${orig ? `${orig.id}번 수정` : '문제 만들기'}</h1>
+      <p class="sub">본문 표기: 빈 줄로 문단 구분 · <code>^{23}</code> 위첨자 · <code>_{a}</code> 아래첨자 · <code>\\ce{H2SO4}</code> 화학식 자동 표기 · <code>**굵게**</code> · <code>$\\frac{a}{b}$</code> LaTeX 수식 (<code>$$…$$</code>는 가운데 줄, <code>$\\ce{H2O}$</code> 화학식도 됨, 달러 기호는 <code>\\$</code>)</p>
+      <form class="form" id="f" novalidate>
+        <div class="field"><label for="t">제목</label><input type="text" id="t" value="${esc(p.title === '제목 없음' && !orig ? '' : p.title)}" required></div>
+        <div class="field"><label for="st">본문</label><textarea id="st">${esc(p.statement)}</textarea>
+          <div class="preview stmt" id="pv"></div></div>
+        <div class="field"><span class="lbl">분야 태그 <span class="sub" style="font-weight:400">(소분류를 고르면 대분류는 자동으로 붙습니다)</span></span>
+          <div class="tpick">${Object.entries(TX.TAXO).map(([m, subs]) => `<div class="tpg"><b>${esc(m)}</b>${subs.map((t) => `<label><input type="checkbox" class="tgc" value="${esc(t)}" ${p.tags.includes(t) ? 'checked' : ''}> ${esc(t)}</label>`).join('')}</div>`).join('')}</div></div>
+        <div class="two">
+          <div class="field"><label for="src">출처</label><input type="text" id="src" value="${esc(p.source)}" placeholder="예: KChO 2016 겨울학교 2회차 1번"></div>
+          <div class="field"><span class="lbl">구분</span><div class="choice" role="radiogroup">
+            <label><input type="radio" name="set" value="main" ${p.set !== 'practice' ? 'checked' : ''}> 본 문제</label>
+            <label><input type="radio" name="set" value="practice" ${p.set === 'practice' ? 'checked' : ''}> 연습</label></div></div></div>
+        <div class="field"><span class="lbl">난이도</span>
+          <div class="choice" role="radiogroup">${DIFFS.map((d) => `<label><input type="radio" name="df" value="${d.k}" ${p.difficulty === d.k ? 'checked' : ''}> ${diffLabel(d)} <span class="sub" style="margin:0">${d.desc} · ${d.xp} XP</span></label>`).join('')}</div>
+          <p class="help">XP는 문제를 처음 맞혔을 때 한 번만 받습니다. 나중에 난이도를 바꾸면 이미 받은 XP도 새 난이도 기준으로 다시 계산됩니다.</p></div>
+        <div class="field"><span class="lbl">답 유형</span>
+          <div class="choice" role="radiogroup">
+            <label><input type="radio" name="kd" value="subj" ${p.type !== 'choice' && p.type !== 'multi' ? 'checked' : ''}> 주관식</label>
+            <label><input type="radio" name="kd" value="choice" ${p.type === 'choice' ? 'checked' : ''}> 객관식</label>
+            <label><input type="radio" name="kd" value="multi" ${p.type === 'multi' ? 'checked' : ''}> 여러 정답칸 (소문항)</label></div>
+          <p class="help">소문항: 한 문제 안에 답안 칸을 여러 개 둡니다(예: 전합성의 단계별 생성물). 칸마다 채점 방식을 따로 정하고, 모든 칸이 맞아야 정답입니다.</p></div>
+        <div class="field" id="multicfg"><span class="lbl">소문항</span>
+          <div id="parts"></div>
+          <button type="button" class="btn ghost" id="addPart">소문항 추가</button>
+          <p class="help">본문에 (가), (나)처럼 표시해 두고 소문항 이름을 같게 맞추면 풀 때 알아보기 쉽습니다. 구조식 소문항은 ‘구조 그리기’로 그려서 정답에 넣을 수 있습니다.</p></div>
+        <div class="field" id="subjcfg"><span class="lbl">채점 방식</span>
+          <div class="choice" role="radiogroup">
+            <label><input type="radio" name="ty" value="numeric" ${!['formula', 'text', 'reaction', 'structure'].includes(p.type) ? 'checked' : ''}> 수치 (허용 오차)</label>
+            <label><input type="radio" name="ty" value="formula" ${p.type === 'formula' ? 'checked' : ''}> 화학식 (정규화 비교)</label>
+            <label><input type="radio" name="ty" value="text" ${p.type === 'text' ? 'checked' : ''}> 단어·문장 (텍스트 비교)</label>
+            <label><input type="radio" name="ty" value="reaction" ${p.type === 'reaction' ? 'checked' : ''}> 반응식 (계수·화학종 비교)</label>
+            <label><input type="radio" name="ty" value="structure" ${p.type === 'structure' ? 'checked' : ''}> 구조식 (그려서 제출)</label></div>
+          <p class="help">입력 키보드는 같고, 정답을 어떻게 비교할지만 다릅니다.</p></div>
+        <div class="field" id="choicecfg"><div class="two">
+          <div><label for="ccount">보기 개수</label><select id="ccount">${[2, 3, 4, 5, 6, 7, 8, 9].map((n) => `<option ${p.choice.count === n ? 'selected' : ''}>${n}</option>`).join('')}</select></div>
+          <div><label for="cans">정답 번호</label><select id="cans"></select><div id="cansm" class="choice"></div></div></div>
+          <div class="choice" style="margin-top:8px"><label><input type="checkbox" id="cmulti" ${p.choice.multi ? 'checked' : ''}> 정답이 여러 개 (옳은 것을 모두 골라야 정답, ㄱㄴㄷ형 찍기 방지)</label></div>
+          <span class="lbl" style="margin-top:14px">보기 문장 <span class="sub" style="font-weight:400">(비워 두면 번호만 표시)</span></span>
+          <div id="opts" class="opts"></div>
+          <p class="help">보기에도 <code>^{2+}</code>, <code>_{2}</code>, <code>\ce{H2SO4}</code> 표기를 쓸 수 있습니다. 본문에 그림을 넣으려면 <code>![설명](img/파일.jpg)</code>처럼 사이트 안의 이미지 경로를 씁니다.</p></div>
+        <div class="field" id="numcfg">
+          <div class="two">
+            <div><label for="rel">상대 오차 (%)</label><input type="number" id="rel" min="0" step="any" value="${fmtNum(p.numeric.relTol * 100)}"></div>
+            <div><label for="abs">절대 오차</label><input type="number" id="abs" min="0" step="any" value="${fmtNum(p.numeric.absTol)}"></div>
+            <div><label for="sf">유효숫자 개수</label><input type="number" id="sf" min="1" step="1" value="${p.numeric.sigFigs || ''}" placeholder="비우면 검사 안 함"></div>
+            <div><label for="un">단위 (표시만)</label><input type="text" id="un" value="${esc(p.numeric.unit)}" placeholder="예: g/mol, mol^{-1}"></div>
+          </div>
+          <p class="help">정답 조건: |입력 − 정답| ≤ max(상대 오차 × |정답|, 절대 오차). 계산기 정밀도 차이에는 상대 0.1~1%, pH처럼 로그 값에는 절대 오차가 알맞습니다.</p>
+        </div>
+        <div class="field" id="formcfg"><label for="fm">비교 기준</label>
+          <select id="fm">${Object.entries(J.FORMULA_MODES).map(([k, v]) => `<option value="${k}" ${p.formula.mode === k ? 'selected' : ''}>${esc(v)}</option>`).join('')}</select></div>
+        <div class="field" id="rxcfg"><label for="rxm">계수 비교 기준</label>
+          <select id="rxm">${Object.entries(J.REACTION_MODES).map(([k, v]) => `<option value="${k}" ${p.reaction.mode === k ? 'selected' : ''}>${esc(v)}</option>`).join('')}</select>
+          <p class="help">정답 반응식은 아래 정답 칸에 <code>2H2 + O2 → 2H2O</code>처럼 적습니다. 반응식 키보드 줄에 →, ⇌, e⁻, 상태 표시 버튼이 있습니다.</p></div>
+        <div class="field" id="stcfg"><span class="lbl">정답 구조</span>
+          <div id="sted" class="sted"></div>
+          <div class="row" style="margin-top:8px"><button type="button" class="btn ghost" id="stAdd">그린 구조를 정답에 추가</button><button type="button" class="btn ghost" id="stTry">그린 구조 채점해 보기</button></div>
+          <label for="sans" style="margin-top:10px">정답 SMILES (한 줄에 하나, 그중 하나와 같은 분자면 정답)</label>
+          <textarea id="sans" style="min-height:80px" placeholder="예: CC(=O)O">${p.type === 'structure' ? esc(p.answers.join('\n')) : ''}</textarea>
+          <div id="stpv" class="stpv"></div>
+          <div class="choice" style="margin-top:8px"><label><input type="checkbox" id="stst" ${p.structure.stereo ? 'checked' : ''}> 입체 정보(쐐기, cis/trans)도 비교</label></div>
+          <p class="help">본문에 구조 그림을 넣으려면 <code>\smiles{CC(=O)O}</code>처럼 씁니다.</p></div>
+        <div class="field" id="textcfg"><label for="tans">정답 (한 줄에 하나씩, 그중 하나와 같으면 정답)</label>
+          <textarea id="tans" style="min-height:110px" placeholder="예:\n르 샤틀리에 원리\nLe Chatelier's principle">${p.type === 'text' ? esc(p.answers.join('\n')) : ''}</textarea>
+          <div class="choice" style="margin-top:8px">
+            <label><input type="checkbox" id="tsp" ${p.text.ignoreSpace ? 'checked' : ''}> 띄어쓰기 무시</label>
+            <label><input type="checkbox" id="tcs" ${p.text.ignoreCase ? 'checked' : ''}> 영문 대소문자 무시</label></div>
+          <p class="help">앞뒤 공백과 끝 문장부호(. ! ?)는 항상 무시합니다. 같은 뜻의 다른 표현(동의어, 영어 이름 등)은 줄을 나눠 모두 적어 두세요.</p></div>
+        <div class="field" id="ansfield"><span class="lbl">정답 (여러 개면 그중 하나와 맞으면 정답)</span>
+          <div id="answers"></div>
+          <button type="button" class="btn ghost" id="addAns">정답 추가</button></div>
+        <div class="field"><label for="sol">해설 <span class="sub" style="font-weight:400">(문제를 맞힌 뒤에만 보입니다. 본문과 같은 표기·LaTeX 사용)</span></label>
+          <textarea id="sol" style="min-height:120px">${esc(p.solution)}</textarea><div class="preview stmt" id="solpv"></div></div>
+        <div class="field" id="tryfield"><span class="lbl">채점해 보기</span>
+          <div class="row"><div id="tryEd"></div><input type="text" id="tryText" class="tin" placeholder="여기에 답을 넣어 채점해 보기" aria-label="시험 입력"><button type="button" class="btn ghost" id="tryBtn">채점</button></div>
+          <div class="interp" id="tryOut"></div></div>
+        <div class="keypad" id="kp"></div>
+        <p id="msg" class="err" aria-live="polite"></p>
+        <div class="row"><button class="btn pri" type="submit">저장</button><a class="btn ghost" href="${orig ? '#p-' + orig.id : '#problems'}">취소</a></div>
+      </form>`;
+
+    const $ = (s) => document.getElementById(s);
+    const singleType = () => (document.querySelector('input[name=kd]:checked').value === 'choice' ? 'choice' : document.querySelector('input[name=ty]:checked').value);
+    const type = () => (document.querySelector('input[name=kd]:checked').value === 'multi' ? 'multi' : singleType());
+    const pv = () => { $('pv').innerHTML = renderStatement($('st').value) || ''; };
+    $('st').addEventListener('input', pv); pv();
+    const solpv = () => { $('solpv').innerHTML = renderStatement($('sol').value) || ''; };
+    $('sol').addEventListener('input', solpv); solpv();
+
+    const ansEds = [];
+    function addAnswer(val) {
+      const row = document.createElement('div');
+      row.className = 'ansrow';
+      row.innerHTML = '<div></div><button type="button" class="btn ghost" aria-label="이 정답 삭제">삭제</button>';
+      $('answers').append(row);
+      const info = document.createElement('div');
+      info.className = 'interp';
+      $('answers').append(info);
+      const e = new NaturalEditor(row.firstChild, { mode: type(), label: '정답', onChange: (v) => { info.innerHTML = interpret(e.mode, v); } });
+      e.setValue(val || '');
+      info.innerHTML = interpret(e.mode, e.getValue());
+      ansEds.push(e);
+      row.lastChild.addEventListener('click', () => { ansEds.splice(ansEds.indexOf(e), 1); row.remove(); info.remove(); });
+      return e;
+    }
+    (p.answers.length ? p.answers : ['']).forEach(addAnswer);
+    $('addAns').addEventListener('click', () => addAnswer('').focus());
+
+    const tryEd = new NaturalEditor($('tryEd'), { mode: type(), label: '시험 입력', placeholder: '여기에 답을 넣어 채점해 보기', onEnter: () => tryIt() });
+
+    function current(mode) {
+      const t0 = mode === 'single' ? singleType() : type();
+      return normalizeProblem({
+        id: orig ? orig.id : null, title: $('t').value.trim(), statement: $('st').value, type: t0,
+        parts: t0 === 'multi' ? readParts() : undefined,
+        tags: [...document.querySelectorAll('.tgc:checked')].map((x) => x.value),
+        source: $('src').value.trim(), set: document.querySelector('input[name=set]:checked').value, solution: $('sol').value,
+        answers: t0 === 'choice' ? [$('cmulti').checked ? [...document.querySelectorAll('#cansm input:checked')].map((x) => x.value).join(',') : $('cans').value].filter(Boolean) : t0 === 'text' ? $('tans').value.split('\n').map((x) => x.trim()).filter(Boolean)
+          : t0 === 'structure' ? $('sans').value.split('\n').map((x) => x.trim()).filter(Boolean) : ansEds.map((e) => e.getValue()).filter(Boolean),
+        reaction: { mode: $('rxm').value }, structure: { stereo: $('stst').checked },
+        text: { ignoreSpace: $('tsp').checked, ignoreCase: $('tcs').checked },
+        choice: { count: +$('ccount').value, options: [...document.querySelectorAll('#opts input')].map((x) => x.value.trim()), multi: $('cmulti').checked },
+        numeric: { relTol: (+$('rel').value || 0) / 100, absTol: +$('abs').value || 0, sigFigs: +$('sf').value || null, unit: $('un').value.trim() },
+        formula: { mode: $('fm').value }, difficulty: +document.querySelector('input[name=df]:checked').value, createdAt: orig ? orig.createdAt : Date.now(),
+      });
+    }
+    function tryIt() {
+      const q = current();
+      const v = type() === 'text' ? $('tryText').value.trim() : type() === 'structure' ? sted().getValue() : tryEd.getValue();
+      if (!v) return;
+      if (!q.answers.length) { $('tryOut').innerHTML = '<span class="err">정답을 먼저 입력하세요.</span>'; return; }
+      const r = J.grade(v, q);
+      $('tryOut').innerHTML = `<span class="v ${r.verdict}">${VERDICT[r.verdict]}</span> ${r.message ? '· ' + esc(r.message) : ''}`;
+    }
+    $('tryBtn').addEventListener('click', tryIt);
+    // 구조식: 편집기는 처음 고를 때 한 번 만든다
+    let stEd = null;
+    const sted = () => stEd || (stEd = structEditor($('sted')));
+    const stPreview = () => { $('stpv').innerHTML = $('sans').value.split('\n').map((x) => x.trim()).filter(Boolean).map((sm) => molSvg(sm, 150, 100, 'mol')).join(''); };
+    $('sans').addEventListener('input', stPreview); stPreview();
+    $('stAdd').addEventListener('click', () => {
+      const v = sted().getValue();
+      if (!v) return;
+      $('sans').value = ($('sans').value.trim() ? $('sans').value.trim() + '\n' : '') + v;
+      stPreview();
+    });
+    $('stTry').addEventListener('click', tryIt);
+    $('tryText').addEventListener('keydown', (e) => { if (e.key === 'Enter' && !e.isComposing) { e.preventDefault(); tryIt(); } });
+
+    /* 소문항 편집: 카드마다 이름·채점 방식·정답(한 줄에 하나)·설정 */
+    const PTYPES = { numeric: '수치', formula: '화학식', text: '단어·문장', reaction: '반응식', structure: '구조식', choice: '객관식' };
+    function partCard(q) {
+      const card = document.createElement('div');
+      card.className = 'pcard';
+      const n = q.numeric;
+      card.innerHTML = `
+        <div class="phd"><input type="text" class="plabel" value="${esc(q.label)}" aria-label="소문항 이름">
+          <select class="ptype" aria-label="채점 방식">${Object.entries(PTYPES).map(([k, v]) => `<option value="${k}" ${q.type === k ? 'selected' : ''}>${v}</option>`).join('')}</select>
+          <button type="button" class="btn ghost pup" aria-label="위로">↑</button><button type="button" class="btn ghost pdown" aria-label="아래로">↓</button>
+          <button type="button" class="btn ghost danger pdel">삭제</button></div>
+        <label class="pal">정답 (한 줄에 하나, 그중 하나와 맞으면 정답)</label>
+        <textarea class="pans" spellcheck="false">${esc(q.answers.join('\n'))}</textarea>
+        <div class="interp pint"></div>
+        <div class="pcfg" data-for="numeric"><div class="two">
+          <div><label>상대 오차 (%)</label><input type="number" class="prel" min="0" step="any" value="${fmtNum(n.relTol * 100)}"></div>
+          <div><label>절대 오차</label><input type="number" class="pabs" min="0" step="any" value="${fmtNum(n.absTol)}"></div>
+          <div><label>유효숫자 개수</label><input type="number" class="psf" min="1" step="1" value="${n.sigFigs || ''}" placeholder="비우면 검사 안 함"></div>
+          <div><label>단위 (표시만)</label><input type="text" class="pun" value="${esc(n.unit)}" placeholder="예: g/mol"></div></div></div>
+        <div class="pcfg" data-for="formula"><label>비교 기준</label><select class="pfm">${Object.entries(J.FORMULA_MODES).map(([k, v]) => `<option value="${k}" ${q.formula.mode === k ? 'selected' : ''}>${esc(v)}</option>`).join('')}</select></div>
+        <div class="pcfg" data-for="reaction"><label>계수 비교 기준</label><select class="prx">${Object.entries(J.REACTION_MODES).map(([k, v]) => `<option value="${k}" ${q.reaction.mode === k ? 'selected' : ''}>${esc(v)}</option>`).join('')}</select></div>
+        <div class="pcfg choice" data-for="text"><label><input type="checkbox" class="ptsp" ${q.text.ignoreSpace ? 'checked' : ''}> 띄어쓰기 무시</label> <label><input type="checkbox" class="ptcs" ${q.text.ignoreCase ? 'checked' : ''}> 영문 대소문자 무시</label></div>
+        <div class="pcfg" data-for="choice"><div class="choice"><label><input type="checkbox" class="pcm" ${q.choice.multi ? 'checked' : ''}> 정답이 여러 개 (모두 골라야 정답, 정답 칸에 1,3처럼)</label></div><div class="two"><div><label>보기 개수</label><select class="pcc">${[2, 3, 4, 5, 6, 7, 8, 9].map((k) => `<option ${q.choice.count === k ? 'selected' : ''}>${k}</option>`).join('')}</select></div></div>
+          <label style="margin-top:6px">보기 문장 (한 줄에 하나, 비우면 번호만)</label><textarea class="pco">${esc(q.choice.options.join('\n').replace(/\n+$/, ''))}</textarea></div>
+        <div class="pcfg" data-for="structure"><div class="choice"><label><input type="checkbox" class="pst" ${q.structure.stereo ? 'checked' : ''}> 입체 정보도 비교</label></div>
+          <div class="row" style="margin-top:6px"><button type="button" class="btn ghost pdraw">구조 그리기</button><button type="button" class="btn ghost padd" hidden>그린 구조를 정답에 추가</button></div>
+          <div class="pted sted" hidden></div><div class="stpv pstpv"></div></div>`;
+      const $c = (sel) => card.querySelector(sel);
+      let ted = null;
+      const sync = () => {
+        const t = $c('.ptype').value;
+        card.querySelectorAll('.pcfg').forEach((d) => { d.hidden = d.dataset.for !== t; });
+        $c('.pal').textContent = t === 'choice' ? '정답 번호 (예: 3)' : t === 'structure' ? '정답 SMILES (한 줄에 하나, 직접 쓰거나 아래에서 그려 추가)' : '정답 (한 줄에 하나, 그중 하나와 맞으면 정답)';
+        $c('.pans').placeholder = { numeric: '예: 6.02e23 또는 6.02*10^23', formula: '예: H2SO4, SO4^{2-}', text: '예: 르 샤틀리에 원리', reaction: '예: 2H2 + O2 -> 2H2O', structure: '예: CC(=O)O', choice: '예: 3' }[t];
+        check();
+      };
+      const check = () => {
+        const t = $c('.ptype').value;
+        const lines = $c('.pans').value.split('\n').map((x) => x.trim()).filter(Boolean);
+        if (t === 'structure') { $c('.pstpv').innerHTML = lines.map((sm) => molSvg(sm, 130, 90, 'mol')).join(''); $c('.pint').innerHTML = ''; return; }
+        if (t === 'text' || t === 'choice') { $c('.pint').innerHTML = ''; return; }
+        $c('.pint').innerHTML = lines.map((l) => interpret(t, l)).join('<br>');
+      };
+      $c('.ptype').addEventListener('change', sync);
+      $c('.pans').addEventListener('input', check);
+      $c('.pdel').addEventListener('click', () => { card.remove(); relabel(); });
+      $c('.pup').addEventListener('click', () => { if (card.previousElementSibling) card.parentNode.insertBefore(card, card.previousElementSibling); });
+      $c('.pdown').addEventListener('click', () => { if (card.nextElementSibling) card.parentNode.insertBefore(card.nextElementSibling, card); });
+      $c('.pdraw').addEventListener('click', () => {
+        const box = $c('.pted');
+        box.hidden = !box.hidden;
+        $c('.padd').hidden = box.hidden;
+        if (!box.hidden && !ted) ted = structEditor(box);
+      });
+      $c('.padd').addEventListener('click', () => {
+        const v = ted && ted.getValue();
+        if (!v) return;
+        const ta = $c('.pans');
+        ta.value = (ta.value.trim() ? ta.value.trim() + '\n' : '') + v;
+        check();
+      });
+      card.read = () => ({
+        label: $c('.plabel').value.trim(), type: $c('.ptype').value,
+        answers: $c('.pans').value.split('\n').map((x) => x.trim()).filter(Boolean),
+        numeric: { relTol: (+$c('.prel').value || 0) / 100, absTol: +$c('.pabs').value || 0, sigFigs: +$c('.psf').value || null, unit: $c('.pun').value.trim() },
+        formula: { mode: $c('.pfm').value }, reaction: { mode: $c('.prx').value },
+        text: { ignoreSpace: $c('.ptsp').checked, ignoreCase: $c('.ptcs').checked },
+        choice: { count: +$c('.pcc').value, options: $c('.pco').value.split('\n').map((x) => x.trim()), multi: $c('.pcm').checked },
+        structure: { stereo: $c('.pst').checked },
+      });
+      sync();
+      return card;
+    }
+    const relabel = () => {}; // 이름은 작성자가 정한 대로 둔다
+    const addPart = (q) => $('parts').append(partCard(q));
+    (p.type === 'multi' && p.parts.length ? p.parts : []).forEach(addPart);
+    $('addPart').addEventListener('click', () => {
+      const k = $('parts').children.length;
+      addPart(normalizePart({ type: 'numeric', numeric: { relTol: 0.01 } }, k));
+      $('parts').lastElementChild.querySelector('.pans').focus();
+    });
+    const readParts = () => [...$('parts').children].map((c) => c.read());
+    // 한 칸짜리 문제를 소문항으로 바꾸면, 지금까지 적은 정답을 첫 소문항으로 옮겨 온다
+    let seededParts = p.type === 'multi';
+    function seedParts() {
+      if (seededParts || $('parts').children.length) { seededParts = true; return; }
+      seededParts = true;
+      const prev = current('single');
+      addPart(normalizePart({ ...prev, type: prev.type }, 0));
+      addPart(normalizePart({ type: 'numeric', numeric: { relTol: 0.01 } }, 1));
+    }
+
+    function syncType() {
+      const t = type();
+      const mt = t === 'multi';
+      if (mt) seedParts();
+      $('multicfg').hidden = !mt;
+      $('tryfield').hidden = mt;
+      $('numcfg').hidden = t !== 'numeric';
+      $('formcfg').hidden = t !== 'formula';
+      $('rxcfg').hidden = t !== 'reaction';
+      $('stcfg').hidden = t !== 'structure';
+      if (t === 'structure') sted();
+      $('choicecfg').hidden = t !== 'choice';
+      $('subjcfg').hidden = t === 'choice' || mt;
+      $('ansfield').hidden = t === 'choice' || t === 'text' || t === 'structure' || mt;
+      $('textcfg').hidden = t !== 'text';
+      $('tryEd').hidden = t === 'text' || t === 'structure';
+      $('tryText').hidden = t !== 'text';
+      $('tryBtn').hidden = t === 'structure';
+      $('kp').hidden = t === 'text' || t === 'structure' || mt;
+      const em = t === 'choice' || t === 'text' || t === 'structure' || mt ? 'numeric' : t;
+      ansEds.concat([tryEd]).forEach((e) => { if (e.mode !== em) e.setMode(em); });
+      Keypad.sync();
+    }
+    document.querySelectorAll('input[name=ty],input[name=kd]').forEach((r) => r.addEventListener('change', syncType));
+    const fillCans = () => {
+      const cur = +$('cans').value || (p.type === 'choice' ? +p.answers[0] : 1);
+      const n = +$('ccount').value;
+      $('cans').innerHTML = Array.from({ length: n }, (_, i) => `<option value="${i + 1}" ${cur === i + 1 ? 'selected' : ''}>${J.CIRCLED[i]} ${i + 1}번</option>`).join('');
+      const prevM = $('cansm').children.length ? new Set([...document.querySelectorAll('#cansm input:checked')].map((x) => +x.value))
+        : new Set(p.type === 'choice' ? String(p.answers[0] || '').split(',').map(Number) : []);
+      $('cansm').innerHTML = Array.from({ length: n }, (_, i) => `<label><input type="checkbox" value="${i + 1}" ${prevM.has(i + 1) ? 'checked' : ''}> ${J.CIRCLED[i]}</label>`).join('');
+      $('cans').hidden = $('cmulti').checked;
+      $('cansm').hidden = !$('cmulti').checked;
+    };
+    $('cmulti').addEventListener('change', fillCans);
+    const fillOpts = () => {
+      const prev = [...document.querySelectorAll('#opts input')].map((x) => x.value);
+      const src = prev.length ? prev : p.choice.options;
+      $('opts').innerHTML = Array.from({ length: +$('ccount').value }, (_, i) =>
+        `<label class="optrow"><span class="cn">${J.CIRCLED[i]}</span><input type="text" value="${esc(src[i] || '')}" aria-label="보기 ${i + 1}" placeholder="보기 ${i + 1} 내용"></label>`).join('');
+    };
+    $('ccount').addEventListener('change', () => { fillCans(); fillOpts(); });
+    fillCans();
+    fillOpts();
+    syncType();
+    NaturalEditor.active = ansEds[0];
+    Keypad.mount($('kp'));
+
+    $('f').addEventListener('submit', (ev) => {
+      ev.preventDefault();
+      const q = current();
+      const errs = [];
+      if (!q.title) errs.push('제목을 입력하세요.');
+      if (q.type === 'multi') {
+        if (!q.parts.length) errs.push('소문항을 하나 이상 추가하세요.');
+        q.parts.forEach((pt) => {
+          if (!pt.answers.length) errs.push(`${pt.label}: 정답을 하나 이상 입력하세요.`);
+          pt.answers.forEach((a, i) => {
+            try { if (pt.type === 'text') return; if (pt.type === 'structure') return J.structureKey(a, true); if (pt.type === 'reaction') return J.parseReaction(a); pt.type === 'formula' ? J.parseFormula(a) : pt.type === 'choice' ? (pt.choice.multi ? J.parseChoiceSet(a, pt.choice.count) : J.parseChoice(a, pt.choice.count)) : J.parseNumber(a); } catch (e) { errs.push(`${pt.label} 정답 ${i + 1}: ${e.message}`); }
+          });
+        });
+      } else if (!q.answers.length) errs.push('정답을 하나 이상 입력하세요.');
+      if (q.type !== 'multi') q.answers.forEach((a, i) => {
+        try { if (q.type === 'text') return; if (q.type === 'structure') return J.structureKey(a, true); if (q.type === 'reaction') return J.parseReaction(a); q.type === 'formula' ? J.parseFormula(a) : q.type === 'choice' ? (q.choice.multi ? J.parseChoiceSet(a, q.choice.count) : J.parseChoice(a, q.choice.count)) : J.parseNumber(a); } catch (e) { errs.push(`정답 ${i + 1}: ${e.message}`); }
+      });
+      if (q.type === 'numeric' && !q.numeric.relTol && !q.numeric.absTol) {
+        // 허용 오차 0도 허용하지만, 의도인지 알려 준다
+        if (!$('msg').dataset.warned) { $('msg').dataset.warned = '1'; $('msg').textContent = '허용 오차가 0이면 정답과 정확히 같은 값만 맞습니다. 그대로 저장하려면 저장을 한 번 더 누르세요.'; return; }
+      }
+      if (errs.length) { $('msg').textContent = errs.join(' '); return; }
+      if (!orig) q.id = db.nextPid++;
+      const commit = () => {
+        if (orig) db.problems[db.problems.findIndex((x) => x.id === orig.id)] = q;
+        else db.problems.push(q);
+        save();
+        location.hash = 'p-' + q.id;
+      };
+      if (ON.on) {
+        $('msg').className = 'sub'; $('msg').textContent = '서버에 저장하는 중…';
+        q._keys = true; q._sol = true;
+        saveOnline(q).then(commit).catch((e) => { $('msg').className = 'err'; $('msg').textContent = '저장 실패: ' + (e.message || e); });
+        return;
+      }
+      commit();
+    });
+  }
+
+  /* ───────── 화면: 오답 노트 ─────────
+     한 번이라도 틀린 문제를 모으고, 분야·답 유형·티어·오답 종류별로 어디서 많이 틀리는지 보여 준다. */
+  function viewWrong() {
+    const rows = [];
+    for (const p of db.problems) {
+      const all = db.submissions.filter((x) => x.pid === p.id && !x.migrated);
+      const wrong = all.filter((x) => x.verdict !== 'AC');
+      if (!wrong.length) continue;
+      rows.push({ p, all, wrong, solved: statsOf(p.id).solved, last: wrong[wrong.length - 1] });
+    }
+    const open = rows.filter((r) => !r.solved).sort((a, b) => b.last.at - a.last.at);
+    const fixed = rows.filter((r) => r.solved).sort((a, b) => b.last.at - a.last.at);
+    // 분야(소분류)별: 시도한 문제 수, 틀린 문제 수, 아직 못 푼 수, 제출 기준 오답률
+    const tried = db.problems.filter((p) => db.submissions.some((x) => x.pid === p.id));
+    const byTag = {};
+    for (const p of tried) {
+      const subs = db.submissions.filter((x) => x.pid === p.id && !x.migrated);
+      const w = subs.filter((x) => x.verdict !== 'AC').length;
+      const solved = statsOf(p.id).solved;
+      for (const t of p.tags.filter((t) => !TX.isMajor(t))) {
+        const o = (byTag[t] = byTag[t] || { t, probs: 0, wrongProbs: 0, open: 0, subs: 0, wsubs: 0 });
+        o.probs++; o.subs += subs.length; o.wsubs += w;
+        if (w) o.wrongProbs++;
+        if (!solved) o.open++;
+      }
+    }
+    const tagRows = Object.values(byTag).filter((o) => o.wsubs).sort((a, b) => b.open - a.open || b.wsubs / b.subs - a.wsubs / a.subs);
+    // 답 유형별 오답(소문항은 칸마다 따로 센다)
+    const byType = {};
+    const kinds = { WA: 0, FORMAT: 0, SIGFIG: 0 };
+    for (const r of rows) {
+      for (const x of r.wrong) {
+        kinds[x.verdict] = (kinds[x.verdict] || 0) + 1;
+        if (r.p.type === 'multi') {
+          if (Array.isArray(x.parts)) x.parts.forEach((v, i) => { if (v !== 'AC' && r.p.parts[i]) { const k = TYPE_LONG(r.p.parts[i]); byType[k] = (byType[k] || 0) + 1; } });
+          else if (x.part != null && r.p.parts[x.part]) { const k = TYPE_LONG(r.p.parts[x.part]); byType[k] = (byType[k] || 0) + 1; }
+        } else { const k = TYPE_LONG(r.p); byType[k] = (byType[k] || 0) + 1; }
+      }
+    }
+    const byDiff = DIFFS.map((d) => ({ d, n: rows.filter((r) => r.p.difficulty === d.k && !r.solved).length })).filter((x) => x.n);
+    const maxOf = (arr, f) => Math.max(1, ...arr.map(f));
+    const bar = (v, max, cls = '') => `<span class="wbar ${cls}"><i style="width:${Math.round((v / max) * 100)}%"></i></span>`;
+    const tips = [];
+    const totalWrong = kinds.WA + kinds.FORMAT + kinds.SIGFIG;
+    if (totalWrong) {
+      if (kinds.SIGFIG / totalWrong >= 0.15) tips.push('유효숫자 오류가 많습니다. 답을 적기 전에 문제의 유효숫자를 확인하세요.');
+      if (kinds.FORMAT / totalWrong >= 0.15) tips.push('형식 오류가 많습니다. 답안 칸 아래의 ‘해석’ 줄로 입력이 의도대로 읽혔는지 확인하세요.');
+      const weak = tagRows.filter((o) => o.subs >= 3 && o.wsubs / o.subs >= 0.5).slice(0, 3).map((o) => o.t);
+      if (weak.length) tips.push(`제출의 절반 이상을 틀린 분야: <b>${weak.map(esc).join(', ')}</b>. 이 분야의 연습 문제부터 다시 풀어 보세요.`);
+    }
+    const listHtml = (arr) => `<div class="scroll"><table><thead><tr><th class="n">번호</th><th>티어</th><th>제목</th><th class="n">틀린 횟수</th><th class="hide-s">마지막 오답</th><th class="hide-s">시각</th></tr></thead><tbody>
+      ${arr.map((r) => `<tr><td class="n"><a href="#p-${r.p.id}">${r.p.id}</a></td><td>${diffBadge(r.p)}</td>
+        <td><a href="#p-${r.p.id}">${esc(r.p.title)}</a> <span class="hide-s">${r.p.tags.filter((t) => !TX.isMajor(t)).map((t) => tagBtn(t)).join('')}</span></td>
+        <td class="n">${r.wrong.length}</td><td class="ans hide-s">${subHtml(r.p, r.last)} <span class="v ${r.last.verdict}">${VERDICT[r.last.verdict]}</span></td><td class="hide-s">${fmtTime(r.last.at)}</td></tr>`).join('')}
+      </tbody></table></div>`;
+    view.innerHTML = `
+      <h1>오답 노트</h1>
+      <p class="sub">한 번이라도 틀린 문제 ${rows.length}개 · 아직 못 푼 문제 ${open.length}개 · 틀렸다가 맞힌 문제 ${fixed.length}개</p>
+      ${rows.length ? `
+      <div class="wgrid">
+        <section class="wcard"><h2 class="sec">분야별</h2>
+          <table class="wtbl"><thead><tr><th>분야</th><th class="n">못 푼 문제</th><th>제출 오답률</th></tr></thead><tbody>
+          ${tagRows.map((o) => `<tr><td>${tagBtn(o.t)}</td><td class="n">${o.open}</td><td>${bar(o.wsubs, o.subs, 'r')} <span class="sub" style="margin:0">${pct(o.wsubs / o.subs)} (${o.wsubs}/${o.subs})</span></td></tr>`).join('')}
+          </tbody></table></section>
+        <section class="wcard"><h2 class="sec">답 유형별 오답</h2>
+          ${Object.entries(byType).sort((a, b) => b[1] - a[1]).map(([k, n]) => `<div class="wrow"><span>${esc(k)}</span>${bar(n, maxOf(Object.values(byType), (x) => x))}<b>${n}</b></div>`).join('')}
+          <h2 class="sec">오답 종류</h2>
+          ${Object.entries(kinds).filter(([, n]) => n).map(([k, n]) => `<div class="wrow"><span class="v ${k}">${VERDICT[k]}</span>${bar(n, totalWrong)}<b>${n}</b></div>`).join('')}
+          ${byDiff.length ? `<h2 class="sec">티어별 못 푼 문제</h2>${byDiff.map((x) => `<div class="wrow">${diffLabel(x.d)}${bar(x.n, maxOf(byDiff, (y) => y.n))}<b>${x.n}</b></div>`).join('')}` : ''}
+        </section>
+      </div>
+      ${tips.length ? `<div class="tips"><b>분석</b><ul>${tips.map((t) => `<li>${t}</li>`).join('')}</ul></div>` : ''}
+      <h2 class="sec">아직 못 푼 문제 (${open.length})</h2>
+      ${open.length ? listHtml(open) : '<p class="sub">모두 다시 맞혔습니다.</p>'}
+      <h2 class="sec">틀렸다가 맞힌 문제 (${fixed.length})</h2>
+      ${fixed.length ? listHtml(fixed) : '<p class="sub">아직 없습니다.</p>'}`
+      : '<p class="sub">아직 틀린 문제가 없습니다. 문제를 풀다 틀리면 여기에 모입니다.</p>'}`;
+  }
+  const TYPE_LONG = (q) => (q.type === 'numeric' ? '수치' : q.type === 'formula' ? '화학식' : q.type === 'text' ? '단어·문장' : q.type === 'choice' ? (q.choice && q.choice.multi ? '객관식(모두 고르기)' : '객관식') : TYPE[q.type]);
+
+  /* ───────── 화면: 데이터 (내보내기·가져오기) ───────── */
+
+  function viewData() {
+    const json = JSON.stringify(db, null, 2);
+    view.innerHTML = `
+      <h1>데이터</h1>
+      <p class="sub">문제와 제출 기록은 이 브라우저의 저장소에만 있습니다. 다른 기기로 옮기거나 백업하려면 내보내기 하세요.</p>
+      <h2>내보내기</h2>
+      <div class="row"><button class="btn" id="copy" type="button">JSON 복사</button><button class="btn ghost" id="dl" type="button">파일로 저장</button>
+        <button class="btn ghost" id="copyP" type="button">문제만 복사</button><span id="cmsg" class="ok" aria-live="polite"></span></div>
+      <h2>가져오기</h2>
+      <p class="sub">이 화면에서 내보낸 JSON, 또는 <code>{"problems":[...]}</code>나 문제 배열을 붙여 넣거나 파일을 고르세요.</p>
+      <div class="row" style="margin-bottom:10px"><input type="file" id="file" accept=".json,application/json"></div>
+      <textarea id="imp" placeholder='[{"title":"...", "type":"numeric", "statement":"...", "answers":["6.02×10^{23}"], "numeric":{"relTol":0.01}}]'></textarea>
+      <div class="row" style="margin-top:10px">
+        <button class="btn pri" id="merge" type="button">문제 추가</button>
+        <button class="btn ghost danger" id="replace" type="button">전체 교체</button>
+        <span id="imsg" aria-live="polite"></span></div>
+      <h2>초기화</h2>
+      <p class="sub">모든 문제와 제출을 지우고 예제 문제 ${SAMPLES.length}개로 되돌립니다.</p>
+      <button class="btn ghost danger" id="reset" type="button">초기화</button>`;
+    const $ = (s) => document.getElementById(s);
+    const copy = async (text) => {
+      try { await navigator.clipboard.writeText(text); $('cmsg').textContent = '복사했습니다.'; }
+      catch (e) { $('imp').value = text; $('cmsg').textContent = '복사가 막혀 있어 아래 칸에 넣었습니다. 직접 복사하세요.'; }
+    };
+    $('copy').addEventListener('click', () => copy(json));
+    $('copyP').addEventListener('click', () => copy(JSON.stringify({ problems: db.problems }, null, 2)));
+    $('dl').addEventListener('click', () => {
+      try {
+        const a = document.createElement('a');
+        a.href = URL.createObjectURL(new Blob([json], { type: 'application/json' }));
+        a.download = `chem-oj-${fmtTime(Date.now()).slice(0, 10)}.json`;
+        document.body.append(a); a.click(); a.remove();
+        $('cmsg').textContent = '저장을 요청했습니다. 막힌 환경이면 JSON 복사를 쓰세요.';
+      } catch (e) { $('cmsg').textContent = '이 환경에서는 파일 저장이 막혀 있습니다. JSON 복사를 쓰세요.'; }
+    });
+    $('file').addEventListener('change', async (e) => { const f = e.target.files[0]; if (f) $('imp').value = await f.text(); });
+
+    function parseImport() {
+      let d;
+      try { d = JSON.parse($('imp').value); } catch (e) { throw new Error('JSON 형식이 아닙니다: ' + e.message); }
+      const problems = Array.isArray(d) ? d : d && Array.isArray(d.problems) ? d.problems : null;
+      if (!problems) throw new Error('problems 배열을 찾지 못했습니다.');
+      const bad = problems.findIndex((p) => !p || !p.title || !(p.answers || p.answer));
+      if (bad >= 0) throw new Error(`${bad + 1}번째 문제에 title 또는 answers가 없습니다.`);
+      return { d, problems };
+    }
+    const imsg = (t, ok) => { $('imsg').className = ok ? 'ok' : 'err'; $('imsg').textContent = t; };
+    $('merge').addEventListener('click', () => {
+      try {
+        const { problems } = parseImport();
+        problems.forEach((p) => db.problems.push(normalizeProblem({ ...p, id: db.nextPid++, createdAt: Date.now() })));
+        save(); imsg(`${problems.length}문제를 ${db.nextPid - problems.length}번부터 추가했습니다.`, true);
+      } catch (e) { imsg(e.message); }
+    });
+    const arm = (btn, label, fn) => btn.addEventListener('click', () => {
+      if (!btn.dataset.armed) { btn.dataset.armed = '1'; btn.textContent = '한 번 더 누르면 실행'; return; }
+      delete btn.dataset.armed; btn.textContent = label; fn();
+    });
+    arm($('replace'), '전체 교체', () => {
+      try {
+        const { d, problems } = parseImport();
+        const ps = problems.map((p, i) => normalizeProblem({ ...p, id: Number.isInteger(p.id) ? p.id : 1000 + i }));
+        const ids = new Set(ps.map((p) => p.id));
+        if (ids.size !== ps.length) throw new Error('문제 번호가 겹칩니다.');
+        const subs = Array.isArray(d.submissions) ? d.submissions.filter((s) => ids.has(s.pid) && VERDICT[s.verdict]) : [];
+        db = { version: 1, problems: ps, submissions: subs,
+          nextPid: Math.max(999, ...ps.map((p) => p.id)) + 1, nextSid: Math.max(0, ...subs.map((s) => s.id)) + 1 };
+        save(); imsg(`${ps.length}문제, 제출 ${subs.length}건으로 교체했습니다.`, true);
+      } catch (e) { imsg(e.message); }
+    });
+    arm($('reset'), '초기화', () => { db = seed(); importPacks(); save(); route(); });
+  }
+
+  /* ───────── 온라인 모드 (Supabase) ───────── */
+
+  // 공개 정보만 남긴 문제(정답·해설 제외)와 정답 묶음으로 나눈다
+  function splitProblem(q) {
+    const data = JSON.parse(JSON.stringify(q));
+    delete data.id; delete data.solution; delete data._sol; delete data._keys;
+    data.answers = [];
+    if (data.type === 'multi') data.parts = data.parts.map((x) => ({ ...x, answers: [] }));
+    const answers = q.type === 'multi' ? q.parts.map((x) => x.answers) : q.answers;
+    return { data, answers, solution: q.solution || '' };
+  }
+  async function pageAll(make) {
+    const out = [];
+    for (let i = 0; ; i += 1000) {
+      const { data, error } = await make().range(i, i + 999);
+      if (error) throw error;
+      out.push(...data);
+      if (data.length < 1000) return out;
+    }
+  }
+  async function refreshStats() {
+    const { data } = await sb.rpc('problem_stats');
+    ON.stats = new Map((data || []).map((r) => [Number(r.problem_id), { total: r.total, ac: r.ac }]));
+  }
+  async function loadMe() {
+    ON.profile = null; ON.admin = false; db.submissions = [];
+    if (!ON.user) return;
+    const [{ data: prof }, { data: adm }, subs] = await Promise.all([
+      sb.from('profiles').select('id, nickname').eq('id', ON.user.id).maybeSingle(),
+      sb.rpc('is_admin'),
+      pageAll(() => sb.from('submissions').select('id, problem_id, answer, verdict, parts, created_at').eq('user_id', ON.user.id).order('id')),
+    ]);
+    ON.profile = prof || null;
+    ON.admin = !!adm;
+    db.submissions = subs.map((r) => ({ id: r.id, pid: Number(r.problem_id), answer: r.answer, verdict: r.verdict, ...(r.parts ? { parts: r.parts } : {}), at: Date.parse(r.created_at) }));
+  }
+  async function loadProblems() {
+    const rows = await pageAll(() => sb.from('problems').select('id, data').order('id'));
+    db.problems = rows.map((r) => normalizeProblem({ ...r.data, id: Number(r.id) }));
+    db.nextPid = Math.max(999, ...db.problems.map((p) => p.id)) + 1;
+  }
+  async function bootOnline() {
+    view.innerHTML = '<p class="sub">서버에서 문제를 불러오는 중…</p>';
+    try {
+      const { data: { session } } = await sb.auth.getSession();
+      ON.user = session ? session.user : null;
+      await Promise.all([loadProblems(), refreshStats(), loadMe()]);
+      ON.loaded = true;
+    } catch (e) {
+      view.innerHTML = `<h1>서버에 연결하지 못했습니다</h1><p class="err">${esc(e.message || e)}</p><p class="sub">잠시 뒤 새로 고침해 보세요.</p>`;
+      return false;
+    }
+    let lastUid = ON.user ? ON.user.id : null;
+    sb.auth.onAuthStateChange((ev, session) => {
+      const uid = session ? session.user.id : null;
+      if (uid === lastUid) return;
+      lastUid = uid;
+      ON.user = session ? session.user : null;
+      setTimeout(async () => { await loadMe(); if (ON.user && !ON.profile) location.hash = 'login'; route(); }, 0);
+    });
+    return true;
+  }
+  async function gradeOnline(pid, answer) {
+    const { data, error } = await sb.functions.invoke('grade', { body: { problem_id: pid, answer } });
+    if (!error) return data;
+    let msg = error.message || '서버 오류';
+    try { const j = await error.context.json(); if (j && j.error) msg = j.error; } catch (e) { /* 본문 없음 */ }
+    return { error: msg };
+  }
+  // 관리자: 문제 저장(공개 정보 + 정답)
+  async function saveOnline(q) {
+    const { data, answers, solution } = splitProblem(q);
+    const r1 = await sb.from('problems').upsert({ id: q.id, data, updated_at: new Date().toISOString() });
+    if (r1.error) throw r1.error;
+    const r2 = await sb.from('problem_keys').upsert({ problem_id: q.id, answers, solution });
+    if (r2.error) throw r2.error;
+  }
+  async function loadKeys(p) {
+    const { data, error } = await sb.from('problem_keys').select('answers, solution').eq('problem_id', p.id).maybeSingle();
+    if (error) throw error;
+    if (data) {
+      if (p.type === 'multi') p.parts.forEach((x, i) => { x.answers = (data.answers[i] || []).map(String); });
+      else p.answers = (data.answers || []).map(String);
+      p.solution = data.solution || ''; p._sol = true;
+    }
+    p._keys = true;
+  }
+
+  function authHtml() {
+    if (!ON.on) return '';
+    if (!ON.user) return '<a class="btn ghost authb" href="#login">로그인</a>';
+    return `<a class="authb nick" href="#login" title="내 계정">${ON.profile ? esc(ON.profile.nickname) : '닉네임 정하기'}${ON.admin ? ' <span class="setb main">관리자</span>' : ''}</a>`;
+  }
+
+  function viewLogin() {
+    if (!ON.on) { view.innerHTML = '<h1>로그인</h1><p class="sub">이 주소는 로컬 모드(이 브라우저에만 저장)라 로그인이 없습니다.</p>'; return; }
+    if (ON.user) {
+      view.innerHTML = `
+        <h1>내 계정</h1>
+        <p class="sub">${esc(ON.user.email || '')}${ON.admin ? ' · 관리자' : ''}</p>
+        <form class="form" id="nf" novalidate style="max-width:420px">
+          <div class="field"><label for="nick">닉네임 (2~20자, 랭킹에 보입니다)</label><input type="text" id="nick" maxlength="20" value="${esc(ON.profile ? ON.profile.nickname : '')}" required></div>
+          <p id="msg" class="err" aria-live="polite"></p>
+          <div class="row"><button class="btn pri" type="submit">${ON.profile ? '닉네임 바꾸기' : '닉네임 정하고 시작하기'}</button><button class="btn ghost" type="button" id="out">로그아웃</button></div>
+        </form>`;
+      document.getElementById('out').onclick = async () => { await sb.auth.signOut(); location.hash = 'problems'; };
+      document.getElementById('nf').onsubmit = async (e) => {
+        e.preventDefault();
+        const nick = document.getElementById('nick').value.trim();
+        const msg = document.getElementById('msg');
+        if (nick.length < 2 || nick.length > 20) { msg.textContent = '닉네임은 2~20자로 정하세요.'; return; }
+        const { error } = ON.profile
+          ? await sb.from('profiles').update({ nickname: nick }).eq('id', ON.user.id)
+          : await sb.from('profiles').insert({ id: ON.user.id, nickname: nick });
+        if (error) { msg.textContent = /duplicate|unique/i.test(error.message) ? '이미 쓰는 닉네임입니다.' : error.message; return; }
+        ON.profile = { id: ON.user.id, nickname: nick };
+        drawMe();
+        location.hash = 'problems';
+      };
+      return;
+    }
+    view.innerHTML = `
+      <h1>로그인</h1>
+      <p class="sub">문제는 로그인 없이도 볼 수 있습니다. 제출·XP·랭킹에는 로그인이 필요합니다.</p>
+      <form class="form" id="lf" novalidate style="max-width:420px">
+        <div class="field"><label for="em">이메일</label><input type="email" id="em" autocomplete="email" required></div>
+        <div class="field"><label for="pw">비밀번호 (6자 이상)</label><input type="password" id="pw" autocomplete="current-password" minlength="6" required></div>
+        <p id="msg" class="err" aria-live="polite"></p>
+        <div class="row"><button class="btn pri" type="submit">로그인</button><button class="btn ghost" type="button" id="su">회원가입</button></div>
+      </form>`;
+    const msg = document.getElementById('msg');
+    const vals = () => ({ email: document.getElementById('em').value.trim(), password: document.getElementById('pw').value });
+    document.getElementById('lf').onsubmit = async (e) => {
+      e.preventDefault();
+      msg.textContent = '';
+      const { error } = await sb.auth.signInWithPassword(vals());
+      if (error) msg.textContent = /invalid/i.test(error.message) ? '이메일 또는 비밀번호가 맞지 않습니다.' : /confirm/i.test(error.message) ? '가입 확인 메일의 링크를 먼저 눌러 주세요.' : error.message;
+    };
+    document.getElementById('su').onclick = async () => {
+      const v = vals();
+      if (!v.email || v.password.length < 6) { msg.textContent = '이메일과 6자 이상 비밀번호를 넣으세요.'; return; }
+      const { data, error } = await sb.auth.signUp({ ...v, options: { emailRedirectTo: location.origin + location.pathname + '#login' } });
+      if (error) { msg.textContent = error.message; return; }
+      msg.className = 'ok';
+      msg.textContent = data.session ? '가입했습니다. 닉네임을 정하세요.' : '확인 메일을 보냈습니다. 메일의 링크를 누른 뒤 로그인하세요.';
+    };
+  }
+
+  async function viewRank() {
+    view.innerHTML = '<h1>랭킹</h1><p class="sub">불러오는 중…</p>';
+    if (!ON.on) { view.innerHTML = '<h1>랭킹</h1><p class="sub">랭킹은 온라인(로그인) 버전에서만 볼 수 있습니다.</p>'; return; }
+    const { data, error } = await sb.rpc('ranking', { lim: 200 });
+    if (location.hash !== '#rank') return;
+    if (error) { view.innerHTML = `<h1>랭킹</h1><p class="err">${esc(error.message)}</p>`; return; }
+    const me = ON.user && ON.user.id;
+    view.innerHTML = `
+      <h1>랭킹</h1>
+      <p class="sub">처음 맞힌 문제의 티어 XP 합으로 순위를 매깁니다. 같으면 푼 문제 수, 그다음 가입 순서.</p>
+      <div class="scroll"><table><thead><tr><th class="n">순위</th><th>닉네임</th><th class="n">Lv</th><th class="n">XP</th><th class="n">푼 문제</th></tr></thead><tbody>
+      ${(data || []).map((r, i) => `<tr class="${r.user_id === me ? 'solved' : ''}"><td class="n">${i + 1}</td><td>${esc(r.nickname)}${r.user_id === me ? ' <span class="badge AC">나</span>' : ''}</td><td class="n">${levelInfo(r.xp).L}</td><td class="n">${r.xp}</td><td class="n">${r.solved}</td></tr>`).join('')}
+      </tbody></table></div>`;
+  }
+
+  // 관리자 데이터 화면: 문제 JSON(팩) 올리기. 같은 제목이 있으면 그 번호에 덮어쓴다(제출 기록 유지)
+  function viewDataOnline() {
+    const packs = window.NOJ_PACKS || [];
+    view.innerHTML = `
+      <h1>데이터 (관리자)</h1>
+      <p class="sub">서버에 문제 ${db.problems.length}개가 있습니다.</p>
+      <h2>문제 올리기</h2>
+      <p class="sub">문제 JSON 파일(<code>noj-seed.json</code> 또는 <code>{"problems":[…]}</code>, 문제 배열)을 고르세요. 제목이 같은 문제는 같은 번호에 덮어씁니다. 정답·해설은 관리자만 읽을 수 있는 표에 따로 저장됩니다.</p>
+      <div class="row"><input type="file" id="file" accept=".json,application/json">${packs.length ? `<button class="btn ghost" id="packs" type="button">이 사이트에 들어 있는 팩 ${packs.length}개 올리기</button>` : ''}</div>
+      <p id="pmsg" class="sub" aria-live="polite"></p>
+      <h2>문제 내보내기</h2>
+      <div class="row"><button class="btn ghost" id="exp" type="button">정답 포함 JSON 복사</button><span id="emsg" class="ok"></span></div>`;
+    const pmsg = document.getElementById('pmsg');
+    async function upload(list) {
+      let done = 0;
+      const items = list.map((raw) => {
+        const same = db.problems.find((x) => x.title === raw.title);
+        const q = normalizeProblem({ ...raw, id: same ? same.id : db.nextPid++, createdAt: Date.now() });
+        return { q, ...splitProblem(q) };
+      });
+      for (let i = 0; i < items.length; i += 200) {
+        const chunk = items.slice(i, i + 200);
+        const r1 = await sb.from('problems').upsert(chunk.map((x) => ({ id: x.q.id, data: x.data, updated_at: new Date().toISOString() })));
+        if (r1.error) throw r1.error;
+        const r2 = await sb.from('problem_keys').upsert(chunk.map((x) => ({ problem_id: x.q.id, answers: x.answers, solution: x.solution })));
+        if (r2.error) throw r2.error;
+        done += chunk.length;
+        pmsg.textContent = `올리는 중… ${done}/${items.length}`;
+      }
+      await loadProblems();
+      pmsg.textContent = `${items.length}문제를 올렸습니다. 서버의 문제는 이제 ${db.problems.length}개입니다.`;
+    }
+    const run = (list) => upload(list).catch((e) => { pmsg.textContent = '실패: ' + (e.message || e); });
+    document.getElementById('file').onchange = async (e) => {
+      const f = e.target.files[0];
+      if (!f) return;
+      try {
+        const j = JSON.parse(await f.text());
+        const list = Array.isArray(j) ? j : Array.isArray(j.problems) ? j.problems : Array.isArray(j.packs) ? j.packs.flatMap((p) => p.problems) : null;
+        if (!list) throw new Error('문제 목록을 찾지 못했습니다.');
+        run(list);
+      } catch (err) { pmsg.textContent = '파일을 읽지 못했습니다: ' + err.message; }
+    };
+    const pb = document.getElementById('packs');
+    if (pb) pb.onclick = () => run(packs.flatMap((p) => p.problems));
+    document.getElementById('exp').onclick = async () => {
+      const em = document.getElementById('emsg');
+      em.textContent = '정답을 불러오는 중…';
+      try {
+        const keys = await pageAll(() => sb.from('problem_keys').select('problem_id, answers, solution').order('problem_id'));
+        const km = new Map(keys.map((k) => [Number(k.problem_id), k]));
+        const full = db.problems.map((p) => { const q = JSON.parse(JSON.stringify(p)); const k = km.get(p.id); if (k) { if (q.type === 'multi') q.parts.forEach((x, i) => { x.answers = k.answers[i] || []; }); else q.answers = k.answers; q.solution = k.solution; } delete q._sol; delete q._keys; return q; });
+        await navigator.clipboard.writeText(JSON.stringify({ problems: full }, null, 1));
+        em.textContent = `${full.length}문제를 복사했습니다.`;
+      } catch (e) { em.textContent = '실패: ' + (e.message || e); }
+    };
+  }
+
+  /* ───────── 라우팅 ───────── */
+
+  let viewKeys = null;
+  document.addEventListener('keydown', (e) => { if (viewKeys) viewKeys(e); });
+  function route() {
+    viewKeys = null;
+    document.body.classList.remove('drawer-open');
+    drawMe();
+    const h = location.hash.slice(1) || 'problems';
+    let m;
+    NaturalEditor.active = null;
+    const canEdit = !ON.on || ON.admin;
+    document.body.classList.toggle('noadm', !canEdit);
+    document.body.classList.toggle('online', ON.on);
+    const nav = h === 'rank' ? 'rank' : h === 'login' ? 'login' : h === 'wrong' ? 'wrong' : h.startsWith('status') ? 'status' : h === 'new' || h.startsWith('edit') ? 'new' : h === 'data' ? 'data' : 'problems';
+    document.querySelectorAll('nav a').forEach((a) => a.classList.toggle('on', a.dataset.nav === nav));
+    if (!canEdit && (h === 'new' || h === 'data' || /^edit-/.test(h))) { view.innerHTML = '<h1>관리자 전용</h1><p class="sub">문제 만들기·수정·데이터는 관리자만 쓸 수 있습니다.</p>'; return; }
+    if (h === 'login') viewLogin();
+    else if (h === 'rank') viewRank();
+    else if ((m = h.match(/^p-(\d+)$/))) viewProblem(m[1]);
+    else if ((m = h.match(/^status(?:-(\d+))?$/))) viewStatus(m[1]);
+    else if (h === 'new') viewEdit(null);
+    else if ((m = h.match(/^edit-(\d+)$/))) viewEdit(m[1]);
+    else if (h === 'data') (ON.on ? viewDataOnline : viewData)();
+    else if (h === 'wrong') viewWrong();
+    else viewList();
+    window.scrollTo(0, 0);
+  }
+  window.addEventListener('hashchange', route);
+  if (ON.on) bootOnline().then((ok) => { if (ok) route(); });
+  else route();
+}
