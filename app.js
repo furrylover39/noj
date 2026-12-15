@@ -50,7 +50,8 @@
   /* 레벨 L에 필요한 누적 XP = 10·(L−1)². (Lv2 10, Lv3 40, Lv4 90, Lv5 160 …) */
   const xpNeed = (L) => 10 * (L - 1) ** 2;
   function myXp() {
-    return db.problems.reduce((sum, p) => sum + (statsOf(p.id).solved ? diffOf(p).xp : 0), 0);
+    const base = db.problems.reduce((sum, p) => sum + (statsOf(p.id).solved ? diffOf(p).xp : 0), 0);
+    return base + bookBonus(solvedPids());
   }
   function levelInfo(xp) {
     let L = 1;
@@ -1624,7 +1625,7 @@
     try {
       const { data: { session } } = await sb.auth.getSession();
       ON.user = session ? session.user : null;
-      await Promise.all([loadProblems(), refreshStats(), loadMe()]);
+      await Promise.all([loadProblems(), refreshStats(), loadMe(), loadBooks()]);
       ON.loaded = true;
     } catch (e) {
       view.innerHTML = `<h1>서버에 연결하지 못했습니다</h1><p class="err">${esc(e.message || e)}</p><p class="sub">잠시 뒤 새로 고침해 보세요.</p>`;
@@ -1963,7 +1964,9 @@
     rows = rows.filter((r) => byId.has(r.pid));
     const solved = rows.filter((r) => r.first != null).sort((a, b) => a.pid - b.pid);
     const failed = rows.filter((r) => r.first == null).sort((a, b) => a.pid - b.pid);
-    const xp = solved.reduce((s, r) => s + diffOf(byId.get(r.pid)).xp, 0);
+    const solvedSet = new Set(solved.map((r) => r.pid));
+    const bonus = bookBonus(solvedSet);
+    const xp = solved.reduce((s, r) => s + diffOf(byId.get(r.pid)).xp, 0) + bonus;
     const v = levelInfo(xp);
     const tries = rows.reduce((s, r) => s + r.tries, 0), acs = rows.reduce((s, r) => s + r.acs, 0);
     const perDay = new Map();
@@ -2012,7 +2015,8 @@
       <h2>맞은 문제 <span class="sub">${solved.length}</span></h2>
       <div class="pids">${solved.map(pidLink).join('') || '<p class="sub">아직 없습니다.</p>'}</div>
       <h2>시도했지만 맞지 못한 문제 <span class="sub">${failed.length}</span></h2>
-      <div class="pids">${failed.map(pidLink).join('') || '<p class="sub">없습니다.</p>'}</div>`;
+      <div class="pids">${failed.map(pidLink).join('') || '<p class="sub">없습니다.</p>'}</div>
+      ${badgeHtml(solvedSet)}`;
     const g = view.querySelector('.grass'); if (g) g.scrollLeft = g.scrollWidth; // 좁은 화면에서는 최근 날짜부터 보이게
   }
 
@@ -2171,6 +2175,181 @@
     };
   }
 
+
+  /* ───────── 문제집: 문제를 묶어 두고, 다 풀면 배지와 보너스 XP ───────── */
+  const BADGES = ['🏅', '🥇', '🏆', '⭐', '🔥', '🧪', '⚗️', '🔬', '💎', '🌟', '🧬', '🪐'];
+  function normBook(b) {
+    return {
+      id: +b.id, title: String(b.title || '문제집'), description: String(b.description || ''),
+      problem_ids: (Array.isArray(b.problem_ids) ? b.problem_ids : []).map(Number).filter((n) => n > 0),
+      bonus_xp: Math.max(0, +b.bonus_xp || 0), badge: String(b.badge || '🏅').slice(0, 8),
+      sort: +b.sort || 0,
+    };
+  }
+  const books = () => (db.books = Array.isArray(db.books) ? db.books : []);
+  const getB = (id) => books().find((b) => b.id === +id);
+  const solvedPids = () => new Set(db.problems.filter((p) => statsOf(p.id).solved).map((p) => p.id));
+  function bookProgress(b, set) {
+    const ids = b.problem_ids.filter((id) => getP(id));
+    const done = ids.filter((id) => set.has(id)).length;
+    return { ids, done, total: ids.length, ok: ids.length > 0 && done === ids.length, frac: ids.length ? done / ids.length : 0 };
+  }
+  const bookBonus = (set) => books().reduce((s, b) => s + (bookProgress(b, set).ok ? b.bonus_xp : 0), 0);
+  async function loadBooks() {
+    if (!ON.on) { books(); return; }
+    const { data, error } = await sb.from('books').select('id, title, description, problem_ids, bonus_xp, badge, sort').order('sort').order('id');
+    if (error) { db.books = []; if (!/does not exist|schema cache/i.test(error.message)) console.warn('문제집을 불러오지 못했습니다:', error.message); return; }
+    db.books = (data || []).map(normBook);
+  }
+
+  function viewBooks() {
+    const set = solvedPids();
+    const list = books().slice().sort((a, b) => a.sort - b.sort || a.id - b.id);
+    const canEdit = !ON.on || ON.admin;
+    view.innerHTML = `
+      <h1>문제집</h1>
+      <p class="sub">묶음을 다 풀면 배지와 보너스 XP를 받습니다. 배지는 마이페이지 아래에 모입니다.</p>
+      ${canEdit ? '<div class="row"><a class="btn pri" href="#book-new">문제집 만들기</a></div>' : ''}
+      ${!list.length ? '<p class="sub">아직 문제집이 없습니다.</p>' : `<div class="bklist">${list.map((b) => {
+        const g = bookProgress(b, set);
+        return `<a class="bkcard ${g.ok ? 'done' : ''}" href="#book-${b.id}">
+          <span class="bkb">${esc(b.badge)}</span>
+          <span class="bkt"><b>${esc(b.title)}</b>${b.description ? `<span class="sub bkd">${renderInline(b.description.split('\n')[0])}</span>` : ''}
+            <span class="pbar"><i style="width:${(g.frac * 100).toFixed(1)}%"></i></span>
+            <span class="sub">${g.done} / ${g.total} 문제 · 보너스 ${b.bonus_xp} XP${g.ok ? ' · <b class="okx">완료</b>' : ''}</span></span></a>`;
+      }).join('')}</div>`}`;
+  }
+
+  function viewBook(id) {
+    const b = getB(id);
+    if (!b) { view.innerHTML = '<h1>문제집을 찾을 수 없습니다</h1><p><a href="#books">목록으로</a></p>'; return; }
+    const set = solvedPids();
+    const g = bookProgress(b, set);
+    const canEdit = !ON.on || ON.admin;
+    const rows = g.ids.map((id2) => {
+      const p = getP(id2), d = diffOf(p), ok = set.has(id2);
+      return `<tr class="${ok ? 'solved' : ''}"><td class="n"><a href="#p-${p.id}">${p.id}</a></td><td>${diffBadge(p)}</td>
+        <td><a href="#p-${p.id}">${esc(p.title)}</a></td><td class="n">${d.xp} XP</td><td class="n">${ok ? '<span class="badge AC">해결</span>' : '–'}</td></tr>`;
+    }).join('');
+    view.innerHTML = `
+      <h1><span class="bkb big ${g.ok ? '' : 'off'}">${esc(b.badge)}</span> ${esc(b.title)}</h1>
+      ${b.description ? `<div class="stmt">${renderStatement(b.description)}</div>` : ''}
+      <div class="bkprog"><div class="pbar"><i style="width:${(g.frac * 100).toFixed(1)}%"></i></div>
+        <p class="sub">${g.done} / ${g.total} 문제 · 다 풀면 보너스 ${b.bonus_xp} XP${g.ok ? ' · <b class="okx">받았습니다</b>' : ''}</p></div>
+      <div class="row"><a class="btn ghost" href="#books">목록</a>${canEdit ? `<a class="btn ghost" href="#book-edit-${b.id}">수정</a>` : ''}</div>
+      <div class="scroll"><table><thead><tr><th class="n">번호</th><th>난이도</th><th>제목</th><th class="n">XP</th><th class="n">상태</th></tr></thead>
+        <tbody>${rows || '<tr><td colspan="5" class="sub">문제가 없습니다.</td></tr>'}</tbody></table></div>`;
+  }
+
+  function viewBookEdit(id) {
+    const orig = id ? getB(id) : null;
+    if (id && !orig) { view.innerHTML = '<h1>문제집을 찾을 수 없습니다</h1>'; return; }
+    const b = orig ? JSON.parse(JSON.stringify(orig)) : normBook({ id: 0, title: '', bonus_xp: 100, badge: '🏅' });
+    let chosen = b.problem_ids.slice();
+    view.innerHTML = `
+      <h1>${orig ? '문제집 수정' : '문제집 만들기'}</h1>
+      <form class="form" id="bf" novalidate>
+        <div class="field"><label for="bt">이름</label><input type="text" id="bt" value="${esc(b.title)}" placeholder="예: 열역학 입문 10제" required></div>
+        <div class="field"><label for="bd">설명 <span class="sub" style="font-weight:400">(본문과 같은 표기를 쓸 수 있습니다)</span></label>
+          <textarea id="bd" style="min-height:80px">${esc(b.description)}</textarea></div>
+        <div class="two">
+          <div class="field"><label for="bx">보너스 XP</label><input type="number" id="bx" min="0" step="10" value="${b.bonus_xp}"></div>
+          <div class="field"><span class="lbl">배지</span>
+            <div class="bdpick">${BADGES.map((e) => `<button type="button" class="bdb ${b.badge === e ? 'on' : ''}" data-e="${e}">${e}</button>`).join('')}
+              <input type="text" id="bb" value="${esc(b.badge)}" maxlength="8" aria-label="배지 문자"></div></div>
+        </div>
+        <div class="field"><span class="lbl">문제 고르기 <span class="sub" style="font-weight:400">(제목이나 번호로 찾아 누르면 담깁니다)</span></span>
+          <div class="row"><input type="search" id="bq" placeholder="제목·번호·태그로 찾기" aria-label="문제 찾기"></div>
+          <div class="bkpick"><div id="bres" class="bkres"></div>
+            <div class="bksel"><p class="sub" id="bcnt"></p><div id="bchosen" class="pids"></div></div></div>
+          <p class="help">담은 문제를 다시 누르면 빠집니다. 번호를 직접 넣으려면 쉼표로 적고 ‘번호로 담기’를 누르세요.</p>
+          <div class="row"><input type="text" id="bids" placeholder="예: 1001, 1002, 1005" aria-label="문제 번호"><button type="button" class="btn ghost" id="badd">번호로 담기</button></div></div>
+        <p id="bmsg" class="err" aria-live="polite"></p>
+        <div class="row"><button class="btn pri" type="submit">저장</button>
+          <a class="btn ghost" href="${orig ? '#book-' + orig.id : '#books'}">취소</a>
+          ${orig ? '<button type="button" class="btn ghost danger" id="bdel">삭제</button>' : ''}</div>
+      </form>`;
+    const $ = (x) => document.getElementById(x);
+    const drawChosen = () => {
+      $('bcnt').textContent = `담은 문제 ${chosen.length}개`;
+      $('bchosen').innerHTML = chosen.map((pid) => {
+        const p = getP(pid);
+        return `<button type="button" class="pidl okl" data-pid="${pid}" title="${p ? esc(p.title) : '없는 문제'} · 눌러서 빼기"><span class="dot ${p ? diffOf(p).c : ''}"></span>${pid}</button>`;
+      }).join('') || '<span class="sub">아직 없습니다.</span>';
+      $('bchosen').querySelectorAll('[data-pid]').forEach((el) => { el.onclick = () => { chosen = chosen.filter((x) => x !== +el.dataset.pid); drawChosen(); search(); }; });
+    };
+    const search = () => {
+      const q = $('bq').value.trim().toLowerCase();
+      const hit = db.problems.filter((p) => !q || String(p.id).includes(q) || p.title.toLowerCase().includes(q) || p.tags.some((t) => t.toLowerCase().includes(q))).slice(0, 60);
+      $('bres').innerHTML = hit.map((p) => `<button type="button" class="bkrow ${chosen.includes(p.id) ? 'on' : ''}" data-pid="${p.id}">
+        <span class="n">${p.id}</span><span class="dot ${diffOf(p).c}" title="${esc(diffOf(p).name)}"></span><span class="bkrt">${esc(p.title)}</span>
+        <span class="sub">${chosen.includes(p.id) ? '담음' : ''}</span></button>`).join('') || '<p class="sub">찾는 문제가 없습니다.</p>';
+      $('bres').querySelectorAll('[data-pid]').forEach((el) => { el.onclick = () => {
+        const pid = +el.dataset.pid;
+        chosen = chosen.includes(pid) ? chosen.filter((x) => x !== pid) : [...chosen, pid];
+        drawChosen(); search();
+      }; });
+    };
+    $('bq').addEventListener('input', search);
+    search(); drawChosen();
+    view.querySelectorAll('.bdb').forEach((el) => { el.onclick = () => { $('bb').value = el.dataset.e; view.querySelectorAll('.bdb').forEach((x) => x.classList.toggle('on', x === el)); }; });
+    $('badd').addEventListener('click', () => {
+      const ids = $('bids').value.split(/[^0-9]+/).map(Number).filter((n) => n > 0 && getP(n));
+      chosen = [...new Set([...chosen, ...ids])];
+      $('bids').value = '';
+      drawChosen(); search();
+    });
+    const del = $('bdel');
+    if (del) armBtn(del, '삭제', async () => {
+      if (ON.on) {
+        const { error } = await sb.from('books').delete().eq('id', orig.id);
+        if (error) { $('bmsg').textContent = '삭제 실패: ' + error.message; return; }
+      }
+      db.books = books().filter((x) => x.id !== orig.id);
+      save();
+      location.hash = 'books';
+    });
+    $('bf').onsubmit = async (e) => {
+      e.preventDefault();
+      const msg = $('bmsg');
+      const row = {
+        title: $('bt').value.trim(), description: $('bd').value,
+        problem_ids: chosen, bonus_xp: Math.max(0, +$('bx').value || 0),
+        badge: ($('bb').value || '🏅').slice(0, 8), sort: b.sort,
+      };
+      if (!row.title) { msg.textContent = '이름을 적어 주세요.'; return; }
+      if (!row.problem_ids.length) { msg.textContent = '문제를 하나 이상 담아 주세요.'; return; }
+      msg.className = 'sub'; msg.textContent = '저장하는 중…';
+      if (ON.on) {
+        const q = orig ? sb.from('books').update(row).eq('id', orig.id).select('id').maybeSingle()
+                       : sb.from('books').insert(row).select('id').maybeSingle();
+        const { data, error } = await q;
+        if (error) { msg.className = 'err'; msg.textContent = /does not exist|schema cache/i.test(error.message) ? 'books 표가 없습니다. books.sql을 한 번 실행하세요.' : '저장 실패: ' + error.message; return; }
+        await loadBooks();
+        location.hash = 'book-' + ((data && data.id) || (orig && orig.id));
+        return;
+      }
+      if (orig) Object.assign(orig, normBook({ ...row, id: orig.id }));
+      else books().push(normBook({ ...row, id: Math.max(0, ...books().map((x) => x.id)) + 1 }));
+      save();
+      location.hash = orig ? 'book-' + orig.id : 'books';
+    };
+  }
+
+  /* 마이페이지 배지 칸 */
+  function badgeHtml(set) {
+    const list = books().slice().sort((a, b) => a.sort - b.sort || a.id - b.id);
+    if (!list.length) return '';
+    const got = list.filter((b) => bookProgress(b, set).ok);
+    return `<h2>배지 <span class="sub">${got.length} / ${list.length}</span></h2>
+      <div class="bdgs">${list.map((b) => {
+        const g = bookProgress(b, set);
+        return `<a class="bdg ${g.ok ? 'on' : 'off'}" href="#book-${b.id}" title="${esc(b.title)} · ${g.done}/${g.total}${g.ok ? ' · 완료' : ''}">
+          <span class="bdge">${esc(b.badge)}</span><span class="bdgt">${esc(b.title)}</span>
+          <span class="sub">${g.ok ? `+${b.bonus_xp} XP` : `${g.done} / ${g.total}`}</span></a>`;
+      }).join('')}</div>`;
+  }
+
   document.addEventListener('keydown', (e) => { if (viewKeys) viewKeys(e); });
   function route() {
     viewKeys = null;
@@ -2182,8 +2361,9 @@
     const canEdit = !ON.on || ON.admin;
     document.body.classList.toggle('noadm', !canEdit);
     document.body.classList.toggle('online', ON.on);
-    const nav = h === 'rank' || h.startsWith('user-') ? 'rank' : h === 'login' || h === 'signup' ? 'login' : h === 'wrong' ? 'wrong' : h.startsWith('board') ? 'board' : h.startsWith('status') ? 'status' : h === 'new' || h.startsWith('edit') ? 'new' : h === 'data' ? 'data' : 'problems';
+    const nav = h === 'rank' || h.startsWith('user-') ? 'rank' : h === 'login' || h === 'signup' ? 'login' : h === 'wrong' ? 'wrong' : h.startsWith('book') ? 'books' : h.startsWith('board') ? 'board' : h.startsWith('status') ? 'status' : h === 'new' || h.startsWith('edit') ? 'new' : h === 'data' ? 'data' : 'problems';
     document.querySelectorAll('nav a').forEach((a) => a.classList.toggle('on', a.dataset.nav === nav));
+    if (!canEdit && (h === 'book-new' || /^book-edit-/.test(h))) { view.innerHTML = '<h1>관리자 전용</h1><p class="sub">문제집은 관리자만 만들 수 있습니다. <a href="#books">문제집 보기</a></p>'; return; }
     if (!canEdit && (h === 'new' || h === 'data' || /^edit-/.test(h))) { view.innerHTML = '<h1>관리자 전용</h1><p class="sub">문제 만들기·수정·데이터는 관리자만 쓸 수 있습니다.</p>'; return; }
     if (h === 'login' || h === 'signup') viewLogin();
     else if (h === 'rank') viewRank();
@@ -2194,6 +2374,10 @@
     else if ((m = h.match(/^edit-(\d+)$/))) viewEdit(m[1]);
     else if (h === 'data') (ON.on ? viewDataOnline : viewData)();
     else if (h === 'wrong') viewWrong();
+    else if (h === 'books') viewBooks();
+    else if (h === 'book-new') viewBookEdit(null);
+    else if ((m = h.match(/^book-edit-(\d+)$/))) viewBookEdit(m[1]);
+    else if ((m = h.match(/^book-(\d+)$/))) viewBook(m[1]);
     else if (h === 'board') viewBoard();
     else if (h === 'board-new') viewPostEdit(null);
     else if ((m = h.match(/^board-edit-(\d+)$/))) viewPostEdit(m[1]);
