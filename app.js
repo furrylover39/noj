@@ -1021,15 +1021,19 @@
       }).catch(() => res(file));
     });
   }
-  async function uploadImage(file) {
-    const blob = await shrinkImage(file, 1400);
+  // opts: { bucket, dir, maxW, sql }  (기본값은 문제 그림)
+  async function uploadImage(file, opts) {
+    const o = opts || {};
+    const bucket = o.bucket || IMG_BUCKET;
+    const blob = await shrinkImage(file, o.maxW || 1400);
     if (ON.on) {
-      if (!ON.admin) throw new Error('관리자만 그림을 올릴 수 있습니다.');
+      if (bucket === IMG_BUCKET && !ON.admin) throw new Error('관리자만 그림을 올릴 수 있습니다.');
       const ext = ((blob.type || file.type).split('/')[1] || 'png').replace('jpeg', 'jpg').replace('+xml', '');
-      const path = `${new Date().toISOString().slice(0, 10)}/${Date.now().toString(36)}${Math.random().toString(36).slice(2, 7)}.${ext}`;
-      const { error } = await sb.storage.from(IMG_BUCKET).upload(path, blob, { contentType: blob.type || file.type, cacheControl: '31536000' });
-      if (error) throw new Error(/bucket/i.test(error.message) ? `저장소 '${IMG_BUCKET}'가 없습니다. board.sql처럼 storage.sql을 한 번 실행하세요.` : error.message);
-      return sb.storage.from(IMG_BUCKET).getPublicUrl(path).data.publicUrl;
+      const dir = o.dir || new Date().toISOString().slice(0, 10);
+      const path = `${dir}/${Date.now().toString(36)}${Math.random().toString(36).slice(2, 7)}.${ext}`;
+      const { error } = await sb.storage.from(bucket).upload(path, blob, { contentType: blob.type || file.type, cacheControl: '31536000' });
+      if (error) throw new Error(/bucket|not found/i.test(error.message) ? `저장소 '${bucket}'가 없습니다. ${o.sql || 'storage.sql'}을 한 번 실행하세요.` : error.message);
+      return sb.storage.from(bucket).getPublicUrl(path).data.publicUrl;
     }
     if (blob.size > 400000) throw new Error('로컬 모드에서는 400KB 이하 그림만 넣을 수 있습니다.');
     return await new Promise((res, rej) => { const r = new FileReader(); r.onload = () => res(r.result); r.onerror = () => rej(new Error('파일을 읽지 못했습니다.')); r.readAsDataURL(blob); });
@@ -1607,7 +1611,7 @@
     ON.profile = null; ON.admin = false; db.submissions = [];
     if (!ON.user) return;
     const [{ data: prof }, { data: adm }, subs] = await Promise.all([
-      sb.from('profiles').select('id, nickname').eq('id', ON.user.id).maybeSingle(),
+      sb.from('profiles').select('*').eq('id', ON.user.id).maybeSingle(),
       sb.rpc('is_admin'),
       pageAll(() => sb.from('submissions').select('id, problem_id, answer, verdict, parts, created_at').eq('user_id', ON.user.id).order('id')),
     ]);
@@ -1780,16 +1784,21 @@
   async function viewRank() {
     view.innerHTML = '<h1>랭킹</h1><p class="sub">불러오는 중…</p>';
     if (!ON.on) { view.innerHTML = '<h1>랭킹</h1><p class="sub">랭킹은 온라인(로그인) 버전에서만 볼 수 있습니다.</p>'; return; }
-    const [{ data, error }, { data: adm }] = await Promise.all([sb.rpc('ranking', { lim: 200 }), sb.rpc('admin_ids')]);
+    const [{ data, error }, { data: adm }, { data: pics }] = await Promise.all([
+      sb.rpc('ranking', { lim: 200 }),
+      sb.rpc('admin_ids'),
+      sb.from('profiles').select('id, avatar'),
+    ]);
     const admins = new Set(adm || []);
+    const ava = new Map((pics || []).map((p) => [p.id, p.avatar || '']));
     if (location.hash !== '#rank') return;
     if (error) { view.innerHTML = `<h1>랭킹</h1><p class="err">${esc(error.message)}</p>`; return; }
     const me = ON.user && ON.user.id;
     view.innerHTML = `
       <h1>랭킹</h1>
       <p class="sub">처음 맞힌 문제의 티어 XP 합으로 순위를 매깁니다. 같으면 푼 문제 수, 그다음 가입 순서.</p>
-      <div class="scroll"><table><thead><tr><th class="n">순위</th><th>닉네임</th><th class="n">Lv</th><th class="n">XP</th><th class="n">푼 문제</th></tr></thead><tbody>
-      ${(data || []).map((r, i) => `<tr class="${r.user_id === me ? 'solved' : ''}"><td class="n">${i + 1}</td><td><a href="#user-${r.user_id}">${esc(r.nickname)}</a>${admins.has(r.user_id) ? '<span class="admtag">(관리자)</span>' : ''}${r.user_id === me ? ' <span class="badge AC">나</span>' : ''}</td><td class="n">${levelInfo(r.xp).L}</td><td class="n">${r.xp}</td><td class="n">${r.solved}</td></tr>`).join('')}
+      <div class="scroll"><table class="rank"><thead><tr><th class="n">순위</th><th class="avh"></th><th>닉네임</th><th class="n">Lv</th><th class="n">XP</th><th class="n">푼 문제</th></tr></thead><tbody>
+      ${(data || []).map((r, i) => `<tr class="${r.user_id === me ? 'solved' : ''}"><td class="n">${i + 1}</td><td class="avh"><a href="#user-${r.user_id}" tabindex="-1" aria-hidden="true">${avaHtml(ava.get(r.user_id), r.nickname)}</a></td><td><a href="#user-${r.user_id}">${esc(r.nickname)}</a>${admins.has(r.user_id) ? '<span class="admtag">(관리자)</span>' : ''}${r.user_id === me ? ' <span class="badge AC">나</span>' : ''}</td><td class="n">${levelInfo(r.xp).L}</td><td class="n">${r.xp}</td><td class="n">${r.solved}</td></tr>`).join('')}
       </tbody></table></div>`;
   }
 
@@ -1938,15 +1947,135 @@
     return `<div class="grass scroll"><div class="gmon" style="grid-template-columns:repeat(${w},1fr)">${months}</div><div class="gbody">${cols}</div></div>
       <div class="glegend">적음 <i class="g0"></i><i class="g1"></i><i class="g2"></i><i class="g3"></i><i class="g4"></i> 많음</div>`;
   }
+
+  /* ───────── 마이페이지 꾸미기: 배경 그림과 상태 메시지 ───────── */
+  // 색은 남이 보는 화면에 그대로 들어가므로, 안전한 꼴만 허용한다
+  function safeColor(c) {
+    const v = String(c || '').trim();
+    return /^#[0-9a-f]{3}$|^#[0-9a-f]{6}$|^[a-z]{3,20}$/i.test(v) ? v : '';
+  }
+  const STATUS_COLORS = ['', '#dd4124', '#e67e22', '#009874', '#0076c0', '#6f42c1', '#d6336c', '#555555'];
+  // 동그란 프로필 사진. 사진이 없으면 닉네임 첫 글자를 보여 준다
+  function avaHtml(url, name, cls) {
+    const n = String(name || '?').trim();
+    const ini = n ? [...n][0] : '?';
+    const k = 'ava' + (cls ? ' ' + cls : '');
+    return url
+      ? `<span class="${k}"><img src="${esc(url)}" alt=""></span>`
+      : `<span class="${k} noimg" data-i="${esc(ini)}">${esc(ini)}</span>`;
+  }
+  function decoFormHtml(d) {
+    return `<div class="udec" id="udec" hidden>
+      <div class="field"><span class="lbl">프로필 사진</span>
+        <div class="row"><span id="dcavpv">${avaHtml(d.avatar, d.name, 'big')}</span>
+          <button type="button" class="btn ghost" id="dcav">사진 고르기</button>
+          <input type="file" id="dcavfile" accept="image/*" hidden>
+          <button type="button" class="btn ghost" id="dcavdel"${d.avatar ? '' : ' hidden'}>사진 지우기</button>
+          <span class="sub" id="dcavmsg">정사각형에 가까운 그림이 좋습니다. 랭킹에도 함께 보입니다.</span></div></div>
+      <div class="field"><span class="lbl">배경 그림</span>
+        <div class="row"><button type="button" class="btn ghost" id="dcup">그림 고르기</button>
+          <input type="file" id="dcfile" accept="image/*" hidden>
+          <button type="button" class="btn ghost" id="dcdel"${d.banner ? '' : ' hidden'}>배경 지우기</button>
+          <span class="sub" id="dcmsg">가로로 넓은 그림이 잘 어울립니다.</span></div></div>
+      <div class="field"><label for="dcst">상태 메시지 <span class="sub" style="font-weight:400">(이름 아래에 보입니다 · 80자까지)</span></label>
+        <input type="text" id="dcst" maxlength="80" value="${esc(d.status)}" placeholder="예: 유기화학 정복 중">
+        <div class="row dcrow">
+          <span class="sub">색</span>
+          ${STATUS_COLORS.map((c) => `<button type="button" class="dcsw ${safeColor(d.color) === c || (!safeColor(d.color) && !c) ? 'on' : ''}" data-c="${c}" style="${c ? `background:${c}` : ''}" title="${c || '기본색'}">${c ? '' : '기본'}</button>`).join('')}
+          <input type="color" id="dccol" value="${safeColor(d.color) && /^#[0-9a-f]{6}$/i.test(d.color) ? d.color : '#0076c0'}" aria-label="색 직접 고르기">
+        </div>
+        <p class="ustatus" id="dcpv">${esc(d.status) || '미리보기'}</p></div>
+      <div class="row"><button type="button" class="btn pri" id="dcsave">저장</button>
+        <button type="button" class="btn ghost" id="dcclose">닫기</button><span class="msg" id="dcout"></span></div>
+    </div>`;
+  }
+  function wireDeco(d, redraw) {
+    const $ = (x) => document.getElementById(x);
+    const box = $('udec'), open = $('udeco');
+    if (!box || !open) return;
+    const cur = { banner: d.banner, status: d.status, color: safeColor(d.color), avatar: d.avatar || '' };
+    open.addEventListener('click', () => { box.hidden = !box.hidden; if (!box.hidden) $('dcst').focus(); });
+    $('dcclose').addEventListener('click', () => { box.hidden = true; });
+    const pv = () => {
+      const t = $('dcst').value.trim();
+      $('dcpv').textContent = t || '미리보기';
+      $('dcpv').style.color = cur.color || '';
+      $('dcpv').classList.toggle('empty', !t);
+    };
+    $('dcst').addEventListener('input', pv);
+    box.querySelectorAll('.dcsw').forEach((b) => { b.onclick = () => {
+      cur.color = safeColor(b.dataset.c);
+      box.querySelectorAll('.dcsw').forEach((x) => x.classList.toggle('on', x === b));
+      pv();
+    }; });
+    $('dccol').addEventListener('input', () => {
+      cur.color = safeColor($('dccol').value);
+      box.querySelectorAll('.dcsw').forEach((x) => x.classList.remove('on'));
+      pv();
+    });
+    pv();
+    const avaPv = () => { $('dcavpv').innerHTML = avaHtml(cur.avatar, d.name, 'big'); $('dcavdel').hidden = !cur.avatar; };
+    $('dcav').addEventListener('click', () => $('dcavfile').click());
+    $('dcavfile').addEventListener('change', async () => {
+      const f = $('dcavfile').files && $('dcavfile').files[0];
+      $('dcavfile').value = '';
+      if (!f) return;
+      const m = $('dcavmsg');
+      m.className = 'sub'; m.textContent = '올리는 중…';
+      try {
+        cur.avatar = await uploadImage(f, { bucket: 'profile-images', dir: ON.user ? ON.user.id : 'local', maxW: 320, sql: 'profile.sql' });
+        avaPv();
+        m.textContent = '올렸습니다. 저장을 누르면 반영됩니다.';
+      } catch (e) { m.className = 'err'; m.textContent = e.message || String(e); }
+    });
+    $('dcavdel').addEventListener('click', () => {
+      cur.avatar = ''; avaPv();
+      $('dcavmsg').className = 'sub'; $('dcavmsg').textContent = '사진을 지웁니다. 저장을 누르세요.';
+    });
+    $('dcup').addEventListener('click', () => $('dcfile').click());
+    $('dcfile').addEventListener('change', async () => {
+      const f = $('dcfile').files && $('dcfile').files[0];
+      $('dcfile').value = '';
+      if (!f) return;
+      const msg = $('dcmsg');
+      msg.className = 'sub'; msg.textContent = '올리는 중…';
+      try {
+        cur.banner = await uploadImage(f, { bucket: 'profile-images', dir: ON.user ? ON.user.id : 'local', maxW: 1600, sql: 'profile.sql' });
+        $('dcdel').hidden = false;
+        msg.textContent = '올렸습니다. 저장을 누르면 반영됩니다.';
+      } catch (e) { msg.className = 'err'; msg.textContent = e.message || String(e); }
+    });
+    $('dcdel').addEventListener('click', () => { cur.banner = ''; $('dcdel').hidden = true; $('dcmsg').className = 'sub'; $('dcmsg').textContent = '배경을 지웁니다. 저장을 누르세요.'; });
+    $('dcsave').addEventListener('click', async () => {
+      const out = $('dcout');
+      const row = { avatar: cur.avatar || '', banner: cur.banner || '', status: $('dcst').value.trim().slice(0, 80), status_color: cur.color || '' };
+      out.className = 'msg'; out.textContent = '저장하는 중…';
+      if (ON.on) {
+        const { error } = await sb.from('profiles').update(row).eq('id', ON.user.id);
+        if (error) {
+          out.className = 'err';
+          out.textContent = /column|schema cache/i.test(error.message) ? '프로필 칸이 아직 없습니다. profile.sql을 한 번 실행하세요.' : '저장 실패: ' + error.message;
+          return;
+        }
+        if (ON.profile) Object.assign(ON.profile, row);
+      } else {
+        db.me = { avatar: row.avatar, banner: row.banner, status: row.status, color: row.status_color };
+        save();
+      }
+      redraw();
+    });
+  }
+
   async function viewUser(uid) {
     view.innerHTML = '<p class="sub">불러오는 중…</p>';
     const here = location.hash;
     let name = '내 기록', rows, rank = null, isMe = true, isAdm = false;
+    let deco = { avatar: '', banner: '', status: '', color: '', name: '' };
     if (ON.on) {
       if (uid === 'me') { if (!ON.user) { location.hash = 'login'; return; } uid = ON.user.id; }
       isMe = !!ON.user && ON.user.id === uid;
       const [{ data: prof }, { data: sol, error }, { data: rk }, { data: adm }] = await Promise.all([
-        sb.from('profiles').select('nickname').eq('id', uid).maybeSingle(),
+        sb.from('profiles').select('*').eq('id', uid).maybeSingle(),
         sb.rpc('user_solved', { uid }),
         sb.rpc('ranking', { lim: 1000 }),
         sb.rpc('admin_ids'),
@@ -1955,11 +2084,12 @@
       if (error) { view.innerHTML = `<h1>마이페이지</h1><p class="err">${esc(error.message)}</p>`; return; }
       if (!prof) { view.innerHTML = '<h1>사용자를 찾을 수 없습니다</h1><p><a href="#rank">랭킹으로</a></p>'; return; }
       name = prof.nickname;
+      deco = { avatar: prof.avatar || '', banner: prof.banner || '', status: prof.status || '', color: prof.status_color || '', name: prof.nickname };
       isAdm = (adm || []).includes(uid);
       rows = (sol || []).map((r) => ({ pid: Number(r.problem_id), first: r.first_ac ? Date.parse(r.first_ac) : null, tries: r.tries, acs: r.acs }));
       const i = (rk || []).findIndex((r) => r.user_id === uid);
       if (i >= 0) rank = i + 1;
-    } else rows = rowsFromSubs(db.submissions);
+    } else { rows = rowsFromSubs(db.submissions); deco = { ...deco, ...(db.me || {}), name: name }; }
     const byId = new Map(db.problems.map((p) => [p.id, p]));
     rows = rows.filter((r) => byId.has(r.pid));
     const solved = rows.filter((r) => r.first != null).sort((a, b) => a.pid - b.pid);
@@ -1991,12 +2121,17 @@
         ${subs.map(([t, n]) => `<div class="fldr"><button type="button" class="tag" data-tag="${esc(t)}">${esc(t)}</button><div class="pbar"><i style="width:${(n / maxSub) * 100}%"></i></div><span class="n">${n}</span></div>`).join('')}</div>`;
     }).join('');
     const pidLink = (r) => { const p = byId.get(r.pid); const d = diffOf(p); return `<a class="pidl ${r.first != null ? 'okl' : 'nol'}" href="#p-${p.id}" title="${esc(p.title)} · ${d.name}${r.first != null ? ' · ' + dayKey(r.first) + ' 해결' : ' · 시도 ' + r.tries + '회'}"><span class="dot ${d.c}"></span>${p.id}</a>`; };
+    const canDeco = isMe && (!ON.on || !!ON.profile);
     view.innerHTML = `
-      <div class="uhead">
+      ${deco.banner ? `<div class="ubanner"><img src="${esc(deco.banner)}" alt=""></div>` : ''}
+      <div class="uhead${deco.banner ? ' onban' : ''}">
+        ${avaHtml(deco.avatar, name, 'big')}
         <div><h1>${esc(name)}${isAdm ? '<span class="admtag">(관리자)</span>' : ''}${isMe && ON.on ? ' <span class="badge AC">나</span>' : ''}</h1>
-          <p class="sub">${ON.on ? (rank ? `랭킹 ${rank}위 · ` : '') : '이 브라우저의 기록 · '}Lv ${v.L} · ${xp} XP</p></div>
-        ${isMe && ON.on ? '<a class="btn ghost" href="#login">계정 설정</a>' : ''}
+          ${deco.status ? `<p class="ustatus"${safeColor(deco.color) ? ` style="color:${safeColor(deco.color)}"` : ''}>${esc(deco.status)}</p>` : ''}
+          <p class="sub">${ON.on ? (rank ? `랭킹 ${rank}위 · ` : '') : '이 브라우저의 기록 · '}Lv ${v.L} · ${xp} XP${bonus ? ` <span class="okx">(배지 +${bonus})</span>` : ''}</p></div>
+        <div class="row">${canDeco ? '<button type="button" class="btn ghost" id="udeco">프로필 꾸미기</button>' : ''}${isMe && ON.on ? '<a class="btn ghost" href="#login">계정 설정</a>' : ''}</div>
       </div>
+      ${canDeco ? decoFormHtml(deco) : ''}
       <div class="ustats">
         <div><b>${solved.length}</b><span>맞은 문제</span></div>
         <div><b>${failed.length}</b><span>시도했지만 못 푼 문제</span></div>
@@ -2017,6 +2152,7 @@
       <h2>시도했지만 맞지 못한 문제 <span class="sub">${failed.length}</span></h2>
       <div class="pids">${failed.map(pidLink).join('') || '<p class="sub">없습니다.</p>'}</div>
       ${badgeHtml(solvedSet)}`;
+    if (canDeco) wireDeco(deco, () => viewUser(uid));
     const g = view.querySelector('.grass'); if (g) g.scrollLeft = g.scrollWidth; // 좁은 화면에서는 최근 날짜부터 보이게
   }
 
