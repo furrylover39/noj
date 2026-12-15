@@ -527,3 +527,57 @@ table.rank td.avh a{display:inline-flex;text-decoration:none}
 .hbkt .sub{margin:0;font-size:12px}
 .hbkt .pbar{height:6px}
 @media (max-width:860px){.hcols{grid-template-columns:1fr}.hero{padding:18px 14px}.hero h1{font-size:20px}}
+
+/* ───── 계산기 (TI-Nspire 방식) ───── */
+.calc-fab{position:fixed;left:16px;bottom:calc(16px + var(--kbh,0px));z-index:59;border:1px solid var(--rule);background:var(--card);color:var(--ink);
+  border-radius:20px;padding:8px 14px;font:600 14px/1 var(--sans);box-shadow:0 2px 8px #0003;cursor:pointer}
+.calc-fab:hover{border-color:var(--blue);color:var(--blue)}
+.calc[hidden]{display:none}
+.calc{position:fixed;left:12px;bottom:calc(12px + var(--kbh,0px));z-index:61;width:340px;max-width:calc(100vw - 24px);max-height:min(720px,calc(100vh - var(--kbh,0px) - 24px));
+  display:flex;flex-direction:column;background:#23262b;border:1px solid #111316;border-radius:14px;box-shadow:0 10px 30px #00000066;overflow:hidden;color:#e8eaed}
+.calc-bar{display:flex;align-items:center;gap:6px;padding:8px 10px;background:#15181c;font:600 13px/1 var(--sans)}
+.calc-bar b{font-size:13px}
+.calc-sp{flex:1}
+.calc-deg{border:1px solid #4a5059;background:#2e333a;color:#9fd0ff;border-radius:6px;padding:4px 8px;font:700 11px/1 var(--sans);cursor:pointer;letter-spacing:.5px}
+.calc-x{border:0;background:transparent;color:#aeb4bd;font:600 12px/1 var(--sans);padding:4px 6px;border-radius:6px;cursor:pointer}
+.calc-x:hover{background:#2e333a;color:#fff}
+.calc-scr{flex:1;min-height:92px;max-height:230px;overflow:auto;background:#f7f8fa;color:#14171b;padding:8px 10px;font-size:14px}
+.calc-help{margin:0;font-size:12px;color:#5a6472;line-height:1.6}
+.calc-help code{background:#e9edf2;border-radius:3px;padding:0 3px}
+.calc-item{border-bottom:1px solid #e4e8ee;padding:5px 0}
+.calc-item:last-child{border-bottom:0}
+.calc-h{cursor:pointer;color:#3a4350;overflow-x:auto}
+.calc-h:hover{color:#0b63c5}
+.calc-r{text-align:right;font-weight:700;font-size:16px;overflow-x:auto}
+.calc-r.err{color:#c0392b;font-weight:600;font-size:13px}
+.calc-ap{text-align:right;color:#6b7684;font-size:12px}
+.calc-st{margin-left:6px;font:600 11px/1 var(--sans);color:#0b63c5}
+.calc-flash{margin:4px 0 0;font-size:12px;color:#0b63c5}
+.calc-inrow{display:flex;align-items:stretch;gap:6px;padding:7px 8px;background:#1b1e23;border-top:1px solid #111316}
+.calc-in{flex:1;min-width:0;background:#fff;border-radius:8px;border:1px solid #39404a;padding:2px 6px;display:flex;align-items:center}
+.calc-in math-field{width:100%;font-size:17px;color:#14171b;--caret-color:#0b63c5}
+.calc-go{flex:none;width:46px;border:0;border-radius:8px;background:#1773cf;color:#fff;font:700 17px/1 var(--sans);cursor:pointer}
+.calc-go:hover{background:#1f85e8}
+.calc-tabs{display:flex;align-items:center;gap:4px;padding:6px 8px 0;background:#23262b}
+.calc-tab{border:0;background:transparent;color:#aeb4bd;font:600 12px/1 var(--sans);padding:6px 10px;border-radius:6px;cursor:pointer}
+.calc-tab:hover{background:#2e333a;color:#fff}
+.calc-tab.on{background:#2e333a;color:#9fd0ff;box-shadow:inset 0 -2px 0 #1773cf}
+.calc-keys{padding:6px 8px 10px;background:#23262b;display:flex;flex-direction:column;gap:5px}
+.calc-row{display:grid;gap:5px;grid-template-columns:repeat(6,1fr)}
+.calc-row.c3{grid-template-columns:repeat(3,1fr)}
+.calc-row.c4{grid-template-columns:repeat(4,1fr)}
+.calc-row.c5{grid-template-columns:repeat(5,1fr)}
+.calc-k{min-height:38px;border:1px solid #3c424b;border-radius:8px;background:#30353c;color:#fff;font:600 15px/1 var(--sans);cursor:pointer;padding:0 2px}
+.calc-k:hover{background:#3b414a}
+.calc-k:active{background:#1773cf;border-color:#1773cf}
+.calc-k.f{background:#262a30;color:#9fd0ff;font-size:13px}
+.calc-k.o{background:#3a4049}
+.calc-k.go{background:#1773cf;border-color:#1773cf;font-size:13px}
+.calc-k.w2{grid-column:span 2}
+.calc-k sub{font-size:.7em}
+@media (max-width:600px){
+  .calc{left:0;right:0;bottom:0;width:auto;max-width:none;max-height:calc(100vh - var(--kbh,0px) - 8px);border-radius:14px 14px 0 0}
+  .calc-fab{left:12px;bottom:calc(12px + var(--kbh,0px));padding:8px 12px}
+  .calc-k{min-height:34px;font-size:14px}
+  .calc-scr{max-height:34vh}
+}

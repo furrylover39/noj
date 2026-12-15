@@ -300,6 +300,7 @@
       if (h && e) requestAnimationFrame(() => e.el.scrollIntoView({ block: 'nearest' }));
     },
     onFocus(e) {
+      if (e && e.noKeypad) { this.focused = false; if (this.root) this.show(); return; }   // 계산기 입력칸은 이 키보드를 쓰지 않는다
       this.ensure();
       this.focused = true;
       clearTimeout(this._t);

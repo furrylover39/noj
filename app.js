@@ -2624,6 +2624,7 @@
     else viewList();
     window.scrollTo(0, 0);
   }
+  if (window.Calc) window.Calc.boot();   // 계산기 (오른쪽 아래 버튼으로 열고 닫는다)
   window.addEventListener('hashchange', route);
   if (ON.on) bootOnline().then((ok) => { if (ok) route(); });
   else route();
