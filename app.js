@@ -2124,7 +2124,7 @@
     const canDeco = isMe && (!ON.on || !!ON.profile);
     view.innerHTML = `
       ${deco.banner ? `<div class="ubanner"><img src="${esc(deco.banner)}" alt=""></div>` : ''}
-      <div class="uhead${deco.banner ? ' onban' : ''}">
+      <div class="uhead">
         ${avaHtml(deco.avatar, name, 'big')}
         <div><h1>${esc(name)}${isAdm ? '<span class="admtag">(관리자)</span>' : ''}${isMe && ON.on ? ' <span class="badge AC">나</span>' : ''}</h1>
           ${deco.status ? `<p class="ustatus"${safeColor(deco.color) ? ` style="color:${safeColor(deco.color)}"` : ''}>${esc(deco.status)}</p>` : ''}

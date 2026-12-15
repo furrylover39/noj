@@ -456,18 +456,16 @@ button.pidl:hover{border-color:var(--wa)}
 .ava{flex:none;width:28px;height:28px;border-radius:50%;overflow:hidden;display:inline-flex;align-items:center;justify-content:center;background:light-dark(#e7ecf2,#232a33);border:1px solid var(--rule);vertical-align:middle}
 .ava img{width:100%;height:100%;object-fit:cover;display:block}
 .ava.noimg{font:700 14px/1 var(--sans);color:var(--mute)}
-.ava.big{width:68px;height:68px}
-.ava.big.noimg{font-size:30px}
+.ava.big{width:60px;height:60px}
+.ava.big.noimg{font-size:26px}
 table.rank td.avh,table.rank th.avh{width:36px;padding-right:0}
 table.rank td.avh a{display:inline-flex;text-decoration:none}
-.ubanner{margin:0 0 -34px;border:1px solid var(--rule);border-radius:8px;overflow:hidden;background:light-dark(#eef2f6,#1a2029);aspect-ratio:4/1;max-height:220px}
+.ubanner{width:100%;margin:0 0 12px;border:1px solid var(--rule);border-radius:8px;overflow:hidden;background:light-dark(#eef2f6,#1a2029);aspect-ratio:4/1;max-height:min(30vh,260px)}
 .ubanner img{width:100%;height:100%;object-fit:cover;display:block}
 .uhead{align-items:center}
-.uhead.onban{position:relative;padding:0 10px}
-.uhead.onban .ava.big{box-shadow:0 0 0 3px var(--bg)}
 .uhead>div{min-width:0}
 .uhead>div:not(.row){margin-right:auto}
-.uhead h1{margin:0}
+.uhead h1{margin:0;overflow-wrap:anywhere}
 .ustatus{margin:2px 0 0;font:700 14px/1.4 var(--sans);color:var(--mute);overflow-wrap:anywhere}
 .udec{border:1px solid var(--rule);border-radius:8px;background:var(--card);padding:14px;margin:12px 0}
 .udec .field{margin:0 0 12px}
@@ -481,4 +479,4 @@ table.rank td.avh a{display:inline-flex;text-decoration:none}
 .udec input[type=color]{width:34px;height:26px;padding:0;border:1px solid var(--rule);border-radius:6px;background:var(--card);cursor:pointer}
 #dcpv{margin:8px 0 0}
 #dcpv.empty{color:var(--mute);font-weight:400;opacity:.6}
-@media (max-width:560px){.ava.big{width:52px;height:52px}.ubanner{margin-bottom:-26px}}
+@media (max-width:560px){.ava.big{width:48px;height:48px}.ava.big.noimg{font-size:22px}.uhead{gap:8px}.uhead .row{width:100%}}
