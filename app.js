@@ -2487,21 +2487,124 @@
   }
 
   document.addEventListener('keydown', (e) => { if (viewKeys) viewKeys(e); });
+
+  /* ───────── 홈 화면 ───────── */
+  function hTime(t) {
+    const d = typeof t === 'number' ? t : Date.parse(t);
+    if (!d) return '';
+    const diff = (Date.now() - d) / 1000;
+    if (diff < 60) return '방금';
+    if (diff < 3600) return Math.floor(diff / 60) + '분 전';
+    if (diff < 86400) return Math.floor(diff / 3600) + '시간 전';
+    if (diff < 86400 * 7) return Math.floor(diff / 86400) + '일 전';
+    const x = new Date(d);
+    return `${x.getFullYear()}.${String(x.getMonth() + 1).padStart(2, '0')}.${String(x.getDate()).padStart(2, '0')}`;
+  }
+
+  async function viewHome() {
+    const here = location.hash;
+    const set = solvedPids();
+    const v = levelInfo(myXp());
+    const tried = db.problems.filter((p) => { const st = statsOf(p.id); return st.tried && !st.solved; }).length;
+    const recent = db.problems.slice().sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0) || b.id - a.id).slice(0, 8);
+    const bks = books().slice().sort((a, b) => a.sort - b.sort || a.id - b.id);
+    const todo = bks.filter((b) => !bookProgress(b, set).ok).slice(0, 3);
+    const bkCards = (todo.length ? todo : bks.slice(0, 3)).map((b) => {
+      const pr = bookProgress(b, set);
+      return `<a class="hbk" href="#book-${b.id}"><span class="hbke">${esc(b.badge)}</span>
+        <span class="hbkt"><b>${esc(b.title)}</b><span class="sub">${pr.done}/${pr.total} 문제 · 보너스 ${b.bonus_xp} XP</span>
+        <span class="pbar"><i style="width:${Math.round(pr.frac * 100)}%"></i></span></span></a>`;
+    }).join('');
+    const meCard = ON.on && !ON.user
+      ? `<div class="hmeb"><p class="sub">로그인하면 푼 문제가 서버에 저장되고 랭킹에 올라갑니다.</p>
+         <div class="row"><a class="btn pri" href="#login">로그인</a><a class="btn ghost" href="#signup">회원가입</a></div></div>`
+      : `<a class="hmeb" href="#user-me">
+          ${ON.on ? avaHtml(ON.profile && ON.profile.avatar, ON.profile ? ON.profile.nickname : '?', 'big') : ''}
+          <span class="hmet"><b>${ON.on ? esc((ON.profile && ON.profile.nickname) || '닉네임 정하기') : '내 기록'}</b>
+            <span class="sub">Lv ${v.L} · ${v.xp} XP · 해결 ${set.size}문제</span>
+            <span class="xpbar big"><i style="width:${Math.round(v.frac * 100)}%"></i></span>
+            <span class="sub">다음 레벨까지 ${v.hi - v.xp} XP</span></span></a>`;
+    view.innerHTML = `
+      <section class="hero">
+        <h1>화학 문제를 풀고 티어를 올리세요</h1>
+        <p class="sub">수치·화학식·반응식·구조식을 자동 채점합니다. 전체 <b>${db.problems.length}</b>문제 · 내가 푼 문제 <b>${set.size}</b>개${tried ? ` · 다시 볼 문제 <b>${tried}</b>개` : ''}</p>
+        <form class="hform" id="hform"><input type="search" id="hq3" placeholder="문제 번호, 제목, 태그로 검색" aria-label="문제 검색"><button class="btn pri" type="submit">검색</button></form>
+        <div class="hquick"><a href="#problems">문제 목록</a><a href="#books">문제집</a><a href="#wrong">오답 노트</a><a class="onl" href="#rank">랭킹</a><a class="onl" href="#board">게시판</a></div>
+      </section>
+      <div class="hcols">
+        <div class="hmain">
+          ${ON.on ? '<section class="hcard"><h2>공지</h2><div id="hnotice"><p class="sub">불러오는 중…</p></div></section>' : ''}
+          <section class="hcard"><h2>새로 올라온 문제 <a class="hmore" href="#problems">모두 보기</a></h2>
+            <div class="scroll"><table><thead><tr><th class="n">번호</th><th>난이도</th><th>제목</th><th class="n hide-s">정답 비율</th></tr></thead><tbody>
+            ${recent.map((p) => { const st = statsOf(p.id); return `<tr class="${st.solved ? 'solved' : st.total ? 'tried' : ''}">
+              <td class="n"><a href="#p-${p.id}">${p.id}</a></td><td>${diffBadge(p)}</td>
+              <td><a href="#p-${p.id}">${esc(p.title)}</a>${st.solved ? ' <span class="badge AC">해결</span>' : ''}</td>
+              <td class="n hide-s">${pct(st.rate)}</td></tr>`; }).join('') || '<tr><td colspan="4" class="sub">아직 문제가 없습니다.</td></tr>'}
+            </tbody></table></div></section>
+          ${bkCards ? `<section class="hcard"><h2>문제집 <a class="hmore" href="#books">모두 보기</a></h2><div class="hbks">${bkCards}</div></section>` : ''}
+        </div>
+        <aside class="hside">
+          <section class="hcard hme"><h2>내 정보</h2>${meCard}</section>
+          <section class="hcard"><h2>티어</h2>
+            <div class="htiers">${DIFFS.map((d) => { const all = db.problems.filter((p) => diffOf(p).k === d.k).length; const got = db.problems.filter((p) => diffOf(p).k === d.k && set.has(p.id)).length;
+              return `<div class="htier">${diffLabel(d)}<span class="pbar"><i class="${d.c}" style="width:${all ? (got / all) * 100 : 0}%"></i></span><span class="n sub">${got}/${all}</span></div>`; }).join('')}</div></section>
+          ${ON.on ? '<section class="hcard"><h2>랭킹 <a class="hmore" href="#rank">모두 보기</a></h2><div id="hrank"><p class="sub">불러오는 중…</p></div></section>' : ''}
+          ${ON.on ? '<section class="hcard"><h2>최근 글 <a class="hmore" href="#board">게시판</a></h2><div id="hposts"><p class="sub">불러오는 중…</p></div></section>' : ''}
+        </aside>
+      </div>`;
+    document.getElementById('hform').addEventListener('submit', (e) => {
+      e.preventDefault();
+      const q = document.getElementById('hq3').value.trim();
+      if (/^\d+$/.test(q) && getP(q)) { location.hash = 'p-' + q; return; }
+      F.q = q; F.diffs.clear(); F.kinds.clear(); F.tags.clear(); F.status = ''; F.set = ''; F.page = 0;
+      location.hash = 'problems';
+    });
+    if (!ON.on) return;
+    const [{ data: posts }, { data: rk }, { data: pics }] = await Promise.all([
+      sb.rpc('board_list', { kind_in: null, lim: 12, off: 0 }).then((r) => r, () => ({ data: null })),
+      sb.rpc('ranking', { lim: 5 }),
+      sb.from('profiles').select('id, avatar'),
+    ]);
+    if (location.hash !== here) return;
+    const ava = new Map((pics || []).map((x) => [x.id, x.avatar || '']));
+    const nb = document.getElementById('hnotice');
+    if (nb) {
+      const notices = (posts || []).filter((x) => x.notice).slice(0, 4);
+      nb.innerHTML = notices.length
+        ? `<ul class="hlist">${notices.map((x) => `<li><a href="#board-${x.id}">${esc(x.title)}</a><span class="sub">${hTime(x.created_at)}</span></li>`).join('')}</ul>`
+        : '<p class="sub">아직 공지가 없습니다.</p>';
+    }
+    const rb = document.getElementById('hrank');
+    if (rb) {
+      rb.innerHTML = (rk || []).length
+        ? `<ol class="hrank">${(rk || []).map((r, i) => `<li><span class="hrn">${i + 1}</span>${avaHtml(ava.get(r.user_id), r.nickname)}<a href="#user-${r.user_id}">${esc(r.nickname)}</a><span class="sub">${r.xp} XP</span></li>`).join('')}</ol>`
+        : '<p class="sub">아직 기록이 없습니다.</p>';
+    }
+    const pb = document.getElementById('hposts');
+    if (pb) {
+      const list = (posts || []).filter((x) => !x.notice).slice(0, 5);
+      pb.innerHTML = list.length
+        ? `<ul class="hlist">${list.map((x) => `<li><a href="#board-${x.id}">${esc(x.title)}</a>${x.comments ? `<span class="hcmt">${x.comments}</span>` : ''}<span class="sub">${esc(x.nickname || '')} · ${hTime(x.created_at)}</span></li>`).join('')}</ul>`
+        : '<p class="sub">아직 글이 없습니다.</p>';
+    }
+  }
+
   function route() {
     viewKeys = null;
     document.body.classList.remove('drawer-open');
     drawMe();
-    const h = location.hash.slice(1) || 'problems';
+    const h = location.hash.slice(1) || 'home';
     let m;
     NaturalEditor.active = null;
     const canEdit = !ON.on || ON.admin;
     document.body.classList.toggle('noadm', !canEdit);
     document.body.classList.toggle('online', ON.on);
-    const nav = h === 'rank' || h.startsWith('user-') ? 'rank' : h === 'login' || h === 'signup' ? 'login' : h === 'wrong' ? 'wrong' : h.startsWith('book') ? 'books' : h.startsWith('board') ? 'board' : h.startsWith('status') ? 'status' : h === 'new' || h.startsWith('edit') ? 'new' : h === 'data' ? 'data' : 'problems';
+    const nav = h === 'home' ? 'home' : h === 'rank' || h.startsWith('user-') ? 'rank' : h === 'login' || h === 'signup' ? 'login' : h === 'wrong' ? 'wrong' : h.startsWith('book') ? 'books' : h.startsWith('board') ? 'board' : h.startsWith('status') ? 'status' : h === 'new' || h.startsWith('edit') ? 'new' : h === 'data' ? 'data' : 'problems';
     document.querySelectorAll('nav a').forEach((a) => a.classList.toggle('on', a.dataset.nav === nav));
     if (!canEdit && (h === 'book-new' || /^book-edit-/.test(h))) { view.innerHTML = '<h1>관리자 전용</h1><p class="sub">문제집은 관리자만 만들 수 있습니다. <a href="#books">문제집 보기</a></p>'; return; }
     if (!canEdit && (h === 'new' || h === 'data' || /^edit-/.test(h))) { view.innerHTML = '<h1>관리자 전용</h1><p class="sub">문제 만들기·수정·데이터는 관리자만 쓸 수 있습니다.</p>'; return; }
-    if (h === 'login' || h === 'signup') viewLogin();
+    if (h === 'home') viewHome();
+    else if (h === 'login' || h === 'signup') viewLogin();
     else if (h === 'rank') viewRank();
     else if ((m = h.match(/^user-([\w-]+)$/))) viewUser(m[1]);
     else if ((m = h.match(/^p-(\d+)$/))) viewProblem(m[1]);

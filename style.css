@@ -480,3 +480,50 @@ table.rank td.avh a{display:inline-flex;text-decoration:none}
 #dcpv{margin:8px 0 0}
 #dcpv.empty{color:var(--mute);font-weight:400;opacity:.6}
 @media (max-width:560px){.ava.big{width:48px;height:48px}.ava.big.noimg{font-size:22px}.uhead{gap:8px}.uhead .row{width:100%}}
+
+/* ───── 홈 화면 ───── */
+.hero{border:1px solid var(--rule);border-radius:10px;background:light-dark(linear-gradient(180deg,#f4f8fd,#fff),linear-gradient(180deg,#19212b,#141a22));padding:22px 20px;margin:0 0 16px}
+.hero h1{margin:0 0 4px;font-size:24px}
+.hero .sub{margin:0 0 12px}
+.hform{display:flex;gap:8px;max-width:520px}
+.hform input{flex:1;min-width:0}
+.hquick{display:flex;flex-wrap:wrap;gap:6px;margin:12px 0 0}
+.hquick a{font-size:13px;padding:5px 10px;border:1px solid var(--rule);border-radius:999px;background:var(--card);color:var(--ink);text-decoration:none}
+.hquick a:hover{border-color:var(--blue);color:var(--blue);text-decoration:none}
+.hcols{display:grid;grid-template-columns:minmax(0,1.9fr) minmax(0,1fr);gap:16px;align-items:start}
+.hmain,.hside{display:flex;flex-direction:column;gap:16px;min-width:0}
+.hcard{border:1px solid var(--rule);border-radius:10px;background:var(--card);padding:14px 16px}
+.hcard>h2{margin:0 0 10px;font-size:15px;display:flex;align-items:center;justify-content:space-between;gap:8px;border:0;padding:0}
+.hcard table{margin:0}
+.hcard .scroll{margin:0 -4px}
+.hmore{font:400 13px/1 var(--sans);color:var(--mute);text-decoration:none}
+.hmore:hover{color:var(--blue)}
+.hlist{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:8px}
+.hlist li{display:flex;align-items:center;gap:6px;min-width:0}
+.hlist li>a{flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.hlist .sub{margin:0;font-size:12px;flex:none}
+.hcmt{font-size:11px;font-weight:700;color:var(--blue);flex:none}
+.hrank{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:8px}
+.hrank li{display:flex;align-items:center;gap:8px;min-width:0}
+.hrank li>a{flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.hrn{width:18px;text-align:center;font-weight:700;color:var(--mute);flex:none}
+.hrank li:first-child .hrn{color:#c89b16}
+.hrank .sub{margin:0;font-size:12px;flex:none}
+.hmeb{display:flex;align-items:center;gap:12px;color:var(--ink);text-decoration:none}
+.hmeb:hover{text-decoration:none}
+.hmet{display:flex;flex-direction:column;gap:2px;min-width:0;flex:1}
+.hmet .sub{margin:0;font-size:12px}
+.hmet .xpbar{margin:2px 0}
+.hme .hmeb .row{margin:0}
+.htiers{display:flex;flex-direction:column;gap:7px}
+.htier{display:flex;align-items:center;gap:8px}
+.htier .pbar{height:7px}
+.htier .n{flex:none;font-size:12px}
+.hbks{display:flex;flex-direction:column;gap:10px}
+.hbk{display:flex;align-items:center;gap:10px;padding:10px;border:1px solid var(--rule);border-radius:8px;color:var(--ink);text-decoration:none}
+.hbk:hover{border-color:var(--blue);text-decoration:none}
+.hbke{font-size:24px;line-height:1;flex:none}
+.hbkt{display:flex;flex-direction:column;gap:3px;min-width:0;flex:1}
+.hbkt .sub{margin:0;font-size:12px}
+.hbkt .pbar{height:6px}
+@media (max-width:860px){.hcols{grid-template-columns:1fr}.hero{padding:18px 14px}.hero h1{font-size:20px}}
