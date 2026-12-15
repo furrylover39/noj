@@ -159,6 +159,13 @@
       if (this.mf.setValue) this.mf.setValue(lx, { silenceNotifications: true }); else this.mf.value = lx;
       this.onChange(this.getValue());
     }
+    /* LaTeX를 그대로 넣고 읽는다(출제 화면에서 수식을 붙여 넣을 때 쓴다) */
+    getLatex() { return this.mf.getValue ? this.mf.getValue('latex-unstyled') : plainToLatex(this.mf.value); }
+    setLatex(lx) {
+      const v = String(lx || '');
+      if (this.mf.setValue) this.mf.setValue(v, { silenceNotifications: true }); else this.mf.value = latexToPlain(v);
+      this.onChange(this.getValue());
+    }
     setMode(m) { this.mode = m; if (NaturalEditor.active === this) Keypad.sync(); }
     clear() { this.setValue(''); this._changed(); }
     insert(latex) {

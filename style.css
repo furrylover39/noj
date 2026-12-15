@@ -376,3 +376,14 @@ table.board tr.notice a{font-weight:700}
 .chk{display:inline-flex;align-items:center;gap:6px;font-size:14px;color:var(--mute)}
 .msg{font-size:14px;color:var(--mute)}
 button.link{background:none;border:0;padding:0;color:var(--blue);cursor:pointer;font-size:inherit;text-decoration:underline}
+
+/* 출제 화면: 수식 넣기 */
+.fxb{padding:2px 10px;font-size:13px;font-weight:500;margin:0 0 6px}
+.field label+.fxb,.field .lbl+.fxb{margin-top:-2px}
+.ansrow .fxb{margin:0}
+.mathp{border:1px solid var(--rule);border-radius:6px;background:var(--soft);padding:10px;margin:6px 0 10px}
+.mathp .sub{margin:0 0 8px;font-size:13px}
+.mathp .mplx{display:block;margin:8px 0;font-size:13px;color:var(--mute)}
+.mathp .mplx input{width:100%;margin-top:4px;font-family:ui-monospace,SFMono-Regular,Menlo,monospace}
+.mathp .mppv{min-height:34px;padding:6px 8px;border:1px solid var(--rule);border-radius:4px;background:var(--card);margin-bottom:8px;overflow-x:auto}
+.mathp .mppv code{font-size:13px;color:var(--mute);margin-right:8px}

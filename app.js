@@ -760,6 +760,73 @@
 
   /* ───────── 화면: 문제 만들기·수정 ───────── */
 
+
+  /* ───────── 출제 화면: 수식(LaTeX) 넣기 도우미 ───────── */
+  function insertAt(el, text) {
+    el.focus();
+    const a = el.selectionStart == null ? el.value.length : el.selectionStart;
+    const b = el.selectionEnd == null ? a : el.selectionEnd;
+    el.value = el.value.slice(0, a) + text + el.value.slice(b);
+    const pos = a + text.length;
+    try { el.setSelectionRange(pos, pos); } catch (e) { /* 선택 영역을 못 쓰는 칸 */ }
+    el.dispatchEvent(new Event('input', { bubbles: true }));
+  }
+
+  // 수식 넣기 패널. 보이는 대로 입력하거나 LaTeX를 직접 적어 넣는다.
+  //   kind 'tex'   본문·해설·보기 → $…$ 로 넣는다 (KaTeX가 그린다)
+  //   kind 'plain' 정답 칸(글상자) → 채점 엔진이 읽는 선형 표기로 넣는다
+  //   target: textarea/input 또는 NaturalEditor (정답 칸이면 LaTeX를 그대로 꽂는다)
+  function mathPanel(btn, host, kind, target, mode) {
+    if (btn._p) { btn._p.remove(); btn._p = null; btn.setAttribute('aria-expanded', 'false'); return; }
+    const box = document.createElement('div');
+    box.className = 'mathp';
+    box.innerHTML = `
+      <p class="sub">보이는 대로 입력하거나, 아래 칸에 LaTeX를 직접 적으세요. ${kind === 'tex' ? '<code>$…$</code>로 감싸서 넣습니다.' : '채점이 읽는 표기로 바꿔서 넣습니다.'}</p>
+      <div class="mped"></div>
+      <label class="mplx">LaTeX <input type="text" spellcheck="false" placeholder="예: \\frac{1}{2} · \\ce{H2SO4} · 1.0\\times10^{-3}"></label>
+      <div class="mppv" aria-live="polite"></div>
+      <div class="row"><button type="button" class="btn pri mpok">넣기</button><button type="button" class="btn ghost mpno">닫기</button></div>`;
+    host.insertAdjacentElement('afterend', box);
+    btn._p = box;
+    btn.setAttribute('aria-expanded', 'true');
+    const src = box.querySelector('.mplx input'), pv = box.querySelector('.mppv');
+    const ed = new NaturalEditor(box.querySelector('.mped'), {
+      mode: mode || 'formula', label: '수식 입력',
+      onChange: () => { if (document.activeElement !== src) src.value = ed.getLatex(); draw(); },
+    });
+    const draw = () => {
+      const lx = src.value.trim();
+      pv.innerHTML = !lx ? '<span class="sub">미리보기</span>'
+        : kind === 'tex' ? texHtml(lx, false)
+        : `<code>${esc(NaturalEditor.latexToPlain(lx))}</code> ${renderStatement(NaturalEditor.latexToPlain(lx)).slice(3, -4)}`;
+    };
+    src.addEventListener('input', () => { ed.setLatex(src.value); draw(); });
+    draw();
+    const close = () => { box.remove(); btn._p = null; btn.setAttribute('aria-expanded', 'false'); };
+    box.querySelector('.mpno').addEventListener('click', close);
+    box.querySelector('.mpok').addEventListener('click', () => {
+      const lx = (src.value || ed.getLatex()).trim();
+      if (!lx) return;
+      if (target instanceof NaturalEditor) target.insert(lx);
+      else insertAt(target, kind === 'tex' ? '$' + lx + '$' : NaturalEditor.latexToPlain(lx));
+      close();
+    });
+    setTimeout(() => ed.focus(), 0);
+  }
+
+  // 칸 옆에 붙는 '수식' 단추. host 뒤에 패널이 열린다.
+  function fxBtn(host, kind, target, mode, label) {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.className = 'btn ghost fxb';
+    b.textContent = label || '수식 넣기';
+    b.title = 'LaTeX 수식을 만들어 넣습니다';
+    b.setAttribute('aria-expanded', 'false');
+    b.addEventListener('click', () => mathPanel(b, host, kind,
+      typeof target === 'function' ? target() : target, typeof mode === 'function' ? mode() : mode));
+    return b;
+  }
+
   function viewEdit(id) {
     const orig = id ? getP(id) : null;
     if (id && !orig) { view.innerHTML = '<h1>문제를 찾을 수 없습니다</h1>'; return; }
@@ -771,7 +838,7 @@
     const p = orig ? JSON.parse(JSON.stringify(orig)) : normalizeProblem({ type: 'numeric', answers: [], numeric: { relTol: 0.01 } });
     view.innerHTML = `
       <h1>${orig ? `${orig.id}번 수정` : '문제 만들기'}</h1>
-      <p class="sub">본문 표기: 빈 줄로 문단 구분 · <code>^{23}</code> 위첨자 · <code>_{a}</code> 아래첨자 · <code>\\ce{H2SO4}</code> 화학식 자동 표기 · <code>**굵게**</code> · <code>$\\frac{a}{b}$</code> LaTeX 수식 (<code>$$…$$</code>는 가운데 줄, <code>$\\ce{H2O}$</code> 화학식도 됨, 달러 기호는 <code>\\$</code>)</p>
+      <p class="sub">본문 표기: 빈 줄로 문단 구분 · <code>^{23}</code> 위첨자 · <code>_{a}</code> 아래첨자 · <code>\\ce{H2SO4}</code> 화학식 자동 표기 · <code>**굵게**</code> · <code>$\\frac{a}{b}$</code> LaTeX 수식 (<code>$$…$$</code>는 가운데 줄, <code>$\\ce{H2O}$</code> 화학식도 됨, 달러 기호는 <code>\\$</code>). 수식은 <b>수식 넣기</b> 단추로 보이는 대로 만들어 넣을 수도 있습니다.</p>
       <form class="form" id="f" novalidate>
         <div class="field"><label for="t">제목</label><input type="text" id="t" value="${esc(p.title === '제목 없음' && !orig ? '' : p.title)}" required></div>
         <div class="field"><label for="st">본문</label><textarea id="st">${esc(p.statement)}</textarea>
@@ -859,6 +926,13 @@
     $('st').addEventListener('input', pv); pv();
     const solpv = () => { $('solpv').innerHTML = renderStatement($('sol').value) || ''; };
     $('sol').addEventListener('input', solpv); solpv();
+    view.querySelector('label[for=st]').after(fxBtn($('st'), 'tex', () => $('st'), 'numeric'));
+    view.querySelector('label[for=sol]').after(fxBtn($('sol'), 'tex', () => $('sol'), 'numeric'));
+    // 보기 문장: 마지막으로 손댄 보기 칸에 넣는다
+    let lastOpt = null;
+    $('opts').addEventListener('focusin', (e) => { if (e.target.tagName === 'INPUT') lastOpt = e.target; });
+    $('opts').after(fxBtn($('opts'), 'tex', () => lastOpt || $('opts').querySelector('input'), 'formula', '보기에 수식 넣기'));
+    $('tans').after(fxBtn($('tans'), 'plain', () => $('tans'), 'text'));
 
     const ansEds = [];
     function addAnswer(val) {
@@ -873,7 +947,9 @@
       e.setValue(val || '');
       info.innerHTML = interpret(e.mode, e.getValue());
       ansEds.push(e);
-      row.lastChild.addEventListener('click', () => { ansEds.splice(ansEds.indexOf(e), 1); row.remove(); info.remove(); });
+      const del = row.lastChild;
+      row.insertBefore(fxBtn(info, 'tex', e, () => e.mode, '수식'), del);
+      del.addEventListener('click', () => { ansEds.splice(ansEds.indexOf(e), 1); row.remove(); info.remove(); });
       return e;
     }
     (p.answers.length ? p.answers : ['']).forEach(addAnswer);
@@ -965,6 +1041,8 @@
       };
       $c('.ptype').addEventListener('change', sync);
       $c('.pans').addEventListener('input', check);
+      $c('.pint').after(fxBtn($c('.pint'), 'plain', () => $c('.pans'), () => $c('.ptype').value));
+      $c('.pco').after(fxBtn($c('.pco'), 'tex', () => $c('.pco'), 'formula', '보기에 수식 넣기'));
       $c('.pdel').addEventListener('click', () => { card.remove(); relabel(); });
       $c('.pup').addEventListener('click', () => { if (card.previousElementSibling) card.parentNode.insertBefore(card, card.previousElementSibling); });
       $c('.pdown').addEventListener('click', () => { if (card.nextElementSibling) card.parentNode.insertBefore(card.nextElementSibling, card); });
