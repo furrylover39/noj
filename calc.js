@@ -392,7 +392,7 @@
 
   /* ───────── 화면 ───────── */
   const Calc = {
-    root: null, fab: null, ed: null, tab: 'main', deg: false,
+    root: null, fab: null, ed: null, tab: 'main', deg: false, folded: false, pos: { x: 0, y: 0 },
     env: { vars: {}, deg: false, ans: 0 },
     hist: [],
     lastEd: null,
@@ -419,6 +419,7 @@
           <button type="button" class="calc-deg" data-act="deg" title="각도 단위 바꾸기">RAD</button>
           <span class="calc-sp"></span>
           <button type="button" class="calc-x" data-act="wipe" title="기록 지우기">기록 지우기</button>
+          <button type="button" class="calc-x" data-act="fold" title="키패드 접기/펴기">⌄</button>
           <button type="button" class="calc-x" data-act="close" title="계산기 닫기">✕</button>
         </div>
         <div class="calc-scr" id="calc-scr"></div>
@@ -441,6 +442,7 @@
         if (a === 'close') return this.close();
         if (a === 'deg') return this.setDeg(!this.deg);
         if (a === 'wipe') { this.hist = []; this.renderScreen(); return; }
+        if (a === 'fold') return this.setFold(!this.folded);
         if (a === 'run') return this.run();
         if (a === 'toans') return this.toAnswer();
         if (b.dataset.k) {
@@ -462,7 +464,78 @@
       this.ed.noKeypad = true;
       this.renderKeys();
       this.renderScreen();
+      this.armDrag();
       try { this.setDeg(localStorage.getItem(PREF + ':deg') === 'deg'); } catch (e) { /* 저장소 없음 */ }
+      try { this.setFold(localStorage.getItem(PREF + ':fold') === 'on'); } catch (e) { /* 저장소 없음 */ }
+      this.loadPos();
+    },
+
+    /* 제목 줄을 끌어서 옮긴다 */
+    armDrag() {
+      const bar = this.root.querySelector('.calc-bar');
+      let sx = 0, sy = 0, ox = 0, oy = 0, id = null;
+      const down = (e) => {
+        if (e.target.closest('button')) return;
+        const r = this.root.getBoundingClientRect();
+        ox = r.left; oy = r.top; sx = e.clientX; sy = e.clientY; id = e.pointerId;
+        this.place(ox, oy);
+        bar.setPointerCapture(id);
+        this.root.classList.add('dragging');
+        e.preventDefault();
+      };
+      const move = (e) => {
+        if (id == null || e.pointerId !== id) return;
+        this.place(ox + e.clientX - sx, oy + e.clientY - sy);
+      };
+      const up = (e) => {
+        if (id == null) return;
+        try { bar.releasePointerCapture(id); } catch (err) { /* 이미 놓음 */ }
+        id = null;
+        this.root.classList.remove('dragging');
+        this.savePos();
+      };
+      bar.addEventListener('pointerdown', down);
+      bar.addEventListener('pointermove', move);
+      bar.addEventListener('pointerup', up);
+      bar.addEventListener('pointercancel', up);
+      bar.addEventListener('dblclick', (e) => { if (!e.target.closest('button')) this.reset(); });
+      window.addEventListener('resize', () => { if (this.root && !this.root.hidden && this.root.classList.contains('moved')) this.place(this.pos.x, this.pos.y); });
+    },
+
+    /* 화면 밖으로 나가지 않게 가둔다 */
+    place(x, y) {
+      const r = this.root.getBoundingClientRect();
+      const w = r.width, h = r.height;
+      const maxX = Math.max(0, innerWidth - w), maxY = Math.max(0, innerHeight - h);
+      const nx = Math.min(Math.max(0, x), maxX);
+      const ny = Math.min(Math.max(0, y), maxY);
+      this.pos = { x: nx, y: ny };
+      this.root.classList.add('moved');
+      this.root.style.left = nx + 'px';
+      this.root.style.top = ny + 'px';
+      this.root.style.right = 'auto';
+      this.root.style.bottom = 'auto';
+    },
+    savePos() {
+      try { localStorage.setItem(PREF + ':pos', JSON.stringify(this.pos)); } catch (e) { /* 저장소 없음 */ }
+    },
+    loadPos() {
+      let p = null;
+      try { p = JSON.parse(localStorage.getItem(PREF + ':pos') || 'null'); } catch (e) { p = null; }
+      if (p && isFinite(p.x) && isFinite(p.y)) requestAnimationFrame(() => this.place(p.x, p.y));
+    },
+    reset() {
+      this.root.classList.remove('moved');
+      this.root.style.left = this.root.style.top = this.root.style.right = this.root.style.bottom = '';
+      try { localStorage.removeItem(PREF + ':pos'); } catch (e) { /* 저장소 없음 */ }
+    },
+    setFold(v) {
+      this.folded = !!v;
+      this.root.classList.toggle('folded', this.folded);
+      const b = this.root.querySelector('[data-act="fold"]');
+      if (b) { b.textContent = this.folded ? '⌃' : '⌄'; b.title = this.folded ? '키패드 펴기' : '키패드 접기'; }
+      try { localStorage.setItem(PREF + ':fold', this.folded ? 'on' : 'off'); } catch (e) { /* 저장소 없음 */ }
+      if (this.root.classList.contains('moved')) requestAnimationFrame(() => this.place(this.pos.x, this.pos.y));
     },
 
     setDeg(v) {
@@ -550,6 +623,7 @@
     open() {
       this.ensure();
       this.root.hidden = false;
+      if (this.root.classList.contains('moved')) requestAnimationFrame(() => this.place(this.pos.x, this.pos.y));
       this.fab.hidden = true;
       try { localStorage.setItem(PREF, 'on'); } catch (e) { /* 저장소 없음 */ }
       this.ed.mf.focus();

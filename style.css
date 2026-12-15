@@ -535,7 +535,12 @@ table.rank td.avh a{display:inline-flex;text-decoration:none}
 .calc[hidden]{display:none}
 .calc{position:fixed;left:12px;bottom:calc(12px + var(--kbh,0px));z-index:61;width:340px;max-width:calc(100vw - 24px);max-height:min(720px,calc(100vh - var(--kbh,0px) - 24px));
   display:flex;flex-direction:column;background:#23262b;border:1px solid #111316;border-radius:14px;box-shadow:0 10px 30px #00000066;overflow:hidden;color:#e8eaed}
-.calc-bar{display:flex;align-items:center;gap:6px;padding:8px 10px;background:#15181c;font:600 13px/1 var(--sans)}
+.calc-bar{display:flex;align-items:center;gap:6px;padding:8px 10px;background:#15181c;font:600 13px/1 var(--sans);cursor:grab;touch-action:none;user-select:none}
+.calc.dragging{opacity:.96;box-shadow:0 14px 40px #00000080}
+.calc.dragging .calc-bar{cursor:grabbing}
+.calc.moved{right:auto;bottom:auto}
+.calc.folded .calc-keys,.calc.folded .calc-tabs{display:none}
+.calc.folded .calc-scr{max-height:46vh}
 .calc-bar b{font-size:13px}
 .calc-sp{flex:1}
 .calc-deg{border:1px solid #4a5059;background:#2e333a;color:#9fd0ff;border-radius:6px;padding:4px 8px;font:700 11px/1 var(--sans);cursor:pointer;letter-spacing:.5px}
@@ -577,6 +582,7 @@ table.rank td.avh a{display:inline-flex;text-decoration:none}
 .calc-k sub{font-size:.7em}
 @media (max-width:600px){
   .calc{left:0;right:0;bottom:0;width:auto;max-width:none;max-height:calc(100vh - var(--kbh,0px) - 8px);border-radius:14px 14px 0 0}
+  .calc.moved{width:min(360px,calc(100vw - 16px));max-width:none;border-radius:14px}
   .calc-fab{left:12px;bottom:calc(12px + var(--kbh,0px));padding:8px 12px}
   .calc-k{min-height:34px;font-size:14px}
   .calc-scr{max-height:34vh}
