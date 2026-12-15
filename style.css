@@ -387,3 +387,25 @@ button.link{background:none;border:0;padding:0;color:var(--blue);cursor:pointer;
 .mathp .mplx input{width:100%;margin-top:4px;font-family:ui-monospace,SFMono-Regular,Menlo,monospace}
 .mathp .mppv{min-height:34px;padding:6px 8px;border:1px solid var(--rule);border-radius:4px;background:var(--card);margin-bottom:8px;overflow-x:auto}
 .mathp .mppv code{font-size:13px;color:var(--mute);margin-right:8px}
+
+/* 본문 표 */
+table.stbl{width:auto;min-width:min(100%,320px);margin:12px 0;font-size:15px}
+table.stbl th,table.stbl td{padding:6px 12px;border:1px solid var(--rule);text-align:left}
+table.stbl thead th{background:var(--soft);font-weight:700;color:var(--head)}
+table.stbl tbody tr:nth-child(even){background:var(--stripe)}
+
+/* 본문 그래프 */
+.graphw{margin:12px 0;max-width:520px}
+svg.graph{width:100%;height:auto;background:var(--card);border:1px solid var(--rule);border-radius:6px}
+svg.graph .gg{stroke:var(--rule);stroke-width:1;stroke-dasharray:3 3}
+svg.graph .ga{stroke:var(--mute);stroke-width:1.3}
+svg.graph .gt{fill:var(--mute);font:12px var(--sans)}
+svg.graph .gtt{fill:var(--head);font:700 13px var(--sans)}
+svg.graph .gl{fill:none;stroke-width:2;stroke-linejoin:round;stroke-linecap:round}
+svg.graph .g1{stroke:var(--blue)}svg.graph .g2{stroke:var(--wa)}svg.graph .g3{stroke:var(--ac)}svg.graph .g4{stroke:var(--fe)}
+svg.graph .gp{fill:var(--blue)}
+svg.graph .gp2{stroke:var(--blue);stroke-dasharray:none}
+.fxbar{gap:6px;margin-bottom:8px}
+.fxbar .fxb{margin:0}
+.fxmsg{margin:0;font-size:13px}
+.simg.pimg{filter:none!important}

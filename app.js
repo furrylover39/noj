@@ -211,21 +211,195 @@
   const GRADING = { numeric: '수치 채점', formula: '화학식 채점', text: '단어·문장 채점', reaction: '반응식 채점', structure: '구조식 채점' };
 
   /* 본문 표기: 빈 줄 = 문단, ^{..} 위첨자, _{..} 아래첨자, **굵게**, \ce{H2SO4} 화학식 */
+  /* ───────── 본문 표 ───────── */
+  // | a | b |      ← 머리글
+  // |---|---:|     ← 구분선(:로 정렬)
+  // | 1 | 2 |
+  function isTableBlock(b) {
+    const ls = b.split('\n').filter((l) => l.trim());
+    return ls.length >= 2 && ls.every((l) => /^\s*\|/.test(l)) && /-/.test(ls[1]) && /^\s*\|[\s:|-]*\|?\s*$/.test(ls[1]);
+  }
+  function tcells(line) { return line.trim().replace(/^\|/, '').replace(/\|$/, '').split('|').map((c) => c.trim()); }
+  function tableHtml(b) {
+    const ls = b.split('\n').filter((l) => l.trim());
+    const head = tcells(ls[0]);
+    const al = tcells(ls[1]).map((c) => (/^:-+:$/.test(c) ? 'center' : /-+:$/.test(c) ? 'right' : ''));
+    const cell = (c, i, tag) => `<${tag}${al[i] ? ` style="text-align:${al[i]}"` : ''}>${renderInline(c)}</${tag}>`;
+    const rows = ls.slice(2).map((r) => `<tr>${tcells(r).map((c, i) => cell(c, i, 'td')).join('')}</tr>`).join('');
+    const hasHead = head.some((c) => c !== '');
+    return `<div class="scroll"><table class="stbl">${hasHead ? `<thead><tr>${head.map((c, i) => cell(c, i, 'th')).join('')}</tr></thead>` : ''}<tbody>${rows}</tbody></table></div>`;
+  }
+
+  /* ───────── 그래프 ─────────
+     \graph{
+       y: x^2-3          ← 함수(여러 줄 가능)
+       x: -5..5          ← 가로 범위
+       점: (0,1) (1,2.3) ← 데이터 점
+       선: 있음          ← 점을 선으로 잇기
+       x축: 시간 (s)
+       y축: 농도 (M)
+       제목: 1차 반응
+     }                                                           */
+  const PFN = {
+    sin: Math.sin, cos: Math.cos, tan: Math.tan, asin: Math.asin, acos: Math.acos, atan: Math.atan,
+    exp: Math.exp, ln: Math.log, log: (v) => Math.log10(v), log10: (v) => Math.log10(v), log2: Math.log2,
+    sqrt: Math.sqrt, abs: Math.abs, sinh: Math.sinh, cosh: Math.cosh, tanh: Math.tanh,
+  };
+  // 식 → 함수. 쓸 수 있는 것: + - * / ^ ( ) , 숫자, x, pi, e, 위 함수들. 그 밖의 글자는 식 전체를 버린다.
+  function compileExpr(src) {
+    const toks = String(src).match(/\d+(?:\.\d+)?(?:[eE][+-]?\d+)?|[A-Za-z_][A-Za-z_0-9]*|\*\*|[-+*/^(),]/g);
+    if (!toks) return null;
+    const prec = { '+': 1, '-': 1, '*': 2, '/': 2, '^': 3, 'u-': 4 };
+    const rightAssoc = { '^': 1, 'u-': 1 };
+    const out = [], ops = [];
+    let prev = null;
+    const isVal = (t) => t && !(t in prec) && t !== '(' && t !== ',' && !(t in PFN);
+    for (let t of toks) {
+      if (t === '**') t = '^';
+      if (/^\d/.test(t)) { out.push(+t); prev = t; continue; }
+      if (/^[A-Za-z_]/.test(t)) {
+        if (t in PFN) { ops.push(t); prev = t; continue; }
+        if (t === 'x' || t === 'X') { out.push('x'); prev = 'x'; continue; }
+        if (t === 'pi' || t === 'PI' || t === 'π') { out.push(Math.PI); prev = 'pi'; continue; }
+        if (t === 'e') { out.push(Math.E); prev = 'e'; continue; }
+        return null;
+      }
+      if (t === '(') { ops.push(t); prev = t; continue; }
+      if (t === ')') {
+        while (ops.length && ops[ops.length - 1] !== '(') out.push(ops.pop());
+        if (!ops.length) return null;
+        ops.pop();
+        if (ops.length && ops[ops.length - 1] in PFN) out.push(ops.pop());
+        prev = t; continue;
+      }
+      if (t === ',') { while (ops.length && ops[ops.length - 1] !== '(') out.push(ops.pop()); prev = t; continue; }
+      let op = t;
+      if (op === '-' && !isVal(prev) && prev !== ')') op = 'u-';          // 앞에 값이 없으면 부호
+      while (ops.length) {
+        const top = ops[ops.length - 1];
+        if (top === '(' || !(top in prec)) break;
+        if (prec[top] > prec[op] || (prec[top] === prec[op] && !rightAssoc[op])) out.push(ops.pop()); else break;
+      }
+      ops.push(op); prev = t;
+    }
+    while (ops.length) { const o = ops.pop(); if (o === '(') return null; out.push(o); }
+    return (x) => {
+      const st = [];
+      for (const t of out) {
+        if (typeof t === 'number') { st.push(t); continue; }
+        if (t === 'x') { st.push(x); continue; }
+        if (t in PFN) { const a = st.pop(); st.push(PFN[t](a)); continue; }
+        if (t === 'u-') { st.push(-st.pop()); continue; }
+        const b = st.pop(), a = st.pop();
+        st.push(t === '+' ? a + b : t === '-' ? a - b : t === '*' ? a * b : t === '/' ? a / b : Math.pow(a, b));
+      }
+      const v = st.pop();
+      return typeof v === 'number' && isFinite(v) ? v : null;
+    };
+  }
+  const niceStep = (span) => {
+    const raw = Math.pow(10, Math.floor(Math.log10(Math.abs(span) / 5 || 1)));
+    const r = Math.abs(span) / 5 / raw;
+    return raw * (r >= 5 ? 5 : r >= 2 ? 2 : 1);
+  };
+  const fmtTick = (v) => (Math.abs(v) >= 1e4 || (v !== 0 && Math.abs(v) < 1e-3) ? v.toExponential(0) : String(+v.toFixed(6)));
+  function graphSvg(cfg) {
+    const o = {};
+    for (const line of cfg.split('\n')) {
+      const m = line.match(/^\s*([^:]+?)\s*:\s*(.*)$/);
+      if (!m) continue;
+      const k = m[1].trim().toLowerCase(), v = m[2].trim();
+      (o[k] = o[k] || []).push(v);
+    }
+    const first = (...ks) => { for (const k of ks) if (o[k] && o[k][0]) return o[k][0]; return ''; };
+    const all = (...ks) => ks.flatMap((k) => o[k] || []);
+    const dom = first('x', '범위', 'domain').match(/(-?[\d.eE+-]+)\s*\.\.\s*(-?[\d.eE+-]+)/);
+    let x0 = dom ? +dom[1] : -10, x1 = dom ? +dom[2] : 10;
+    if (!(isFinite(x0) && isFinite(x1)) || x0 === x1) { x0 = -10; x1 = 10; }
+    const pts = all('점', '데이터', 'data', 'points').join(' ')
+      .split(/\)\s*,?\s*/).map((s) => s.replace(/[()]/g, '').trim()).filter(Boolean)
+      .map((s) => s.split(/[,\s]+/).map(Number)).filter((a) => a.length >= 2 && isFinite(a[0]) && isFinite(a[1]));
+    const fns = all('y', 'f', '함수').map((s) => ({ src: s, f: compileExpr(s) })).filter((q) => q.f);
+    const connect = /있|yes|true|선|line/i.test(first('선', '잇기', 'line') || (fns.length ? '' : '있음'));
+    const title = first('제목', 'title'), xl = first('x축', 'xlabel', '가로축'), yl = first('y축', 'ylabel', '세로축');
+    const W = 440, H = 290, L = yl ? 64 : 46, R = 16, T = title ? 30 : 14, B = xl ? 48 : 34;
+    const series = fns.map((q) => {
+      const n = 240, arr = [];
+      for (let i = 0; i <= n; i++) { const x = x0 + (x1 - x0) * i / n, y = q.f(x); arr.push(y == null ? null : [x, y]); }
+      return arr;
+    });
+    const ys = [...series.flat().filter(Boolean).map((p) => p[1]), ...pts.map((p) => p[1])];
+    const xs = pts.map((p) => p[0]);
+    if (xs.length && !dom) { x0 = Math.min(...xs); x1 = Math.max(...xs); const pad = (x1 - x0) * 0.08 || 1; x0 -= pad; x1 += pad; }
+    if (!ys.length) return '<p class="err">그래프를 그릴 식이나 점이 없습니다.</p>';
+    let y0 = o.ymin ? +o.ymin[0] : Math.min(...ys), y1 = o.ymax ? +o.ymax[0] : Math.max(...ys);
+    if (!isFinite(y0) || !isFinite(y1)) return '<p class="err">그래프 범위를 읽지 못했습니다.</p>';
+    if (y0 === y1) { y0 -= 1; y1 += 1; }
+    if (!o.ymin && !o.ymax) { const pad = (y1 - y0) * 0.08; y0 -= pad; y1 += pad; }
+    const px = (x) => L + (x - x0) / (x1 - x0) * (W - L - R);
+    const py = (y) => H - B - (y - y0) / (y1 - y0) * (H - T - B);
+    const sx = niceStep(x1 - x0), sy = niceStep(y1 - y0);
+    let grid = '', ticks = '';
+    for (let v = Math.ceil(x0 / sx) * sx; v <= x1 + 1e-9; v += sx) {
+      grid += `<line x1="${px(v).toFixed(1)}" y1="${T}" x2="${px(v).toFixed(1)}" y2="${H - B}" class="gg"/>`;
+      ticks += `<text x="${px(v).toFixed(1)}" y="${H - B + 15}" class="gt" text-anchor="middle">${esc(fmtTick(v))}</text>`;
+    }
+    for (let v = Math.ceil(y0 / sy) * sy; v <= y1 + 1e-9; v += sy) {
+      grid += `<line x1="${L}" y1="${py(v).toFixed(1)}" x2="${W - R}" y2="${py(v).toFixed(1)}" class="gg"/>`;
+      ticks += `<text x="${L - 6}" y="${(py(v) + 4).toFixed(1)}" class="gt" text-anchor="end">${esc(fmtTick(v))}</text>`;
+    }
+    const COL = ['g1', 'g2', 'g3', 'g4'];
+    const paths = series.map((arr, i) => {
+      let d = '', pen = false;
+      for (const p of arr) {
+        if (!p || p[1] < y0 - (y1 - y0) || p[1] > y1 + (y1 - y0)) { pen = false; continue; }
+        d += (pen ? 'L' : 'M') + px(p[0]).toFixed(1) + ' ' + py(p[1]).toFixed(1) + ' ';
+        pen = true;
+      }
+      return d ? `<path d="${d}" class="gl ${COL[i % 4]}"/>` : '';
+    }).join('');
+    const dots = pts.map((p) => `<circle cx="${px(p[0]).toFixed(1)}" cy="${py(p[1]).toFixed(1)}" r="3.2" class="gp"/>`).join('');
+    const line = connect && pts.length > 1
+      ? `<path d="${pts.slice().sort((a, b) => a[0] - b[0]).map((p, i) => (i ? 'L' : 'M') + px(p[0]).toFixed(1) + ' ' + py(p[1]).toFixed(1)).join(' ')}" class="gl gp2"/>` : '';
+    return `<div class="graphw"><svg viewBox="0 0 ${W} ${H}" class="graph" role="img" aria-label="${esc(title || '그래프')}">
+      ${title ? `<text x="${W / 2}" y="19" class="gtt" text-anchor="middle">${esc(title)}</text>` : ''}
+      ${grid}
+      <line x1="${L}" y1="${T}" x2="${L}" y2="${H - B}" class="ga"/><line x1="${L}" y1="${H - B}" x2="${W - R}" y2="${H - B}" class="ga"/>
+      ${ticks}${paths}${line}${dots}
+      ${xl ? `<text x="${(L + W - R) / 2}" y="${H - 6}" class="gt" text-anchor="middle">${esc(xl)}</text>` : ''}
+      ${yl ? `<text x="16" y="${(T + H - B) / 2}" class="gt" text-anchor="middle" transform="rotate(-90 16 ${(T + H - B) / 2})">${esc(yl)}</text>` : ''}
+    </svg></div>`;
+  }
+
+  /* 한 덩어리 안의 표기: $…$ LaTeX · ![](그림) · \smiles{} · \ce{} · ^{} _{} · **굵게** */
+  function renderInline(para) {
+    const chunks = [];
+    let html = String(para).replace(/\\\$/g, '\u0001').replace(/\$\$([\s\S]+?)\$\$|\$([^$\n]+?)\$/g, (m, blk, inl) => { chunks.push(texHtml(blk != null ? blk : inl, blk != null)); return '\u0000' + (chunks.length - 1) + '\u0000'; });
+    html = html.replace(/!\[([^\]]*)\]\(([^)\s]+)\)/g, (m, alt, src) => {
+      if (!/^(https?:\/\/|data:image\/|[\w\-./]+$)/.test(src)) return m;
+      // 저장소 안 스캔 그림은 어두운 화면에서 색을 뒤집지만, 올린 사진은 그대로 둔다
+      chunks.push(`<img class="simg${/^(https?:|data:)/.test(src) ? ' pimg' : ''}" src="${esc(src)}" alt="${esc(alt)}" loading="lazy">`);
+      return '\u0000' + (chunks.length - 1) + '\u0000';
+    });
+    html = html.replace(/\\smiles\{([^{}]+)\}/g, (m, sm) => { chunks.push(molSvg(sm, 240, 170, 'smol')); return '\u0000' + (chunks.length - 1) + '\u0000'; });
+    html = html.replace(/\\ce\{([^{}]*(?:\{[^{}]*\}[^{}]*)*)\}/g, (m, f) => { chunks.push(J.toHtml(f, true)); return '\u0000' + (chunks.length - 1) + '\u0000'; });
+    return esc(html)
+      .replace(/\^\{([^{}]*)\}/g, '<sup>$1</sup>')
+      .replace(/_\{([^{}]*)\}/g, '<sub>$1</sub>')
+      .replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>')
+      .replace(/\n/g, '<br>')
+      .replace(/\u0000(\d+)\u0000/g, (m, k) => chunks[+k]).replace(/\u0001/g, '$');
+  }
+
+  /* 본문 → HTML. 빈 줄로 문단을 나누고, 표와 \graph{…} 덩어리는 따로 그린다 */
   function renderStatement(src) {
     return String(src).split(/\n\s*\n/).map((para) => {
-      const chunks = [];
-      // LaTeX: $$...$$ (block), $...$ (inline), \$ = literal dollar
-      let html = para.replace(/\\\$/g, '\u0001').replace(/\$\$([\s\S]+?)\$\$|\$([^$\n]+?)\$/g, (m, blk, inl) => { chunks.push(texHtml(blk != null ? blk : inl, blk != null)); return '\u0000' + (chunks.length - 1) + '\u0000'; });
-      html = html.replace(/!\[([^\]]*)\]\(([\w\-./]+\.(?:png|jpe?g|webp|gif))\)/g, (m, alt, src) => { chunks.push(`<img class="simg" src="${esc(src)}" alt="${esc(alt)}" loading="lazy">`); return '\u0000' + (chunks.length - 1) + '\u0000'; });
-      html = html.replace(/\\smiles\{([^{}]+)\}/g, (m, sm) => { chunks.push(molSvg(sm, 240, 170, 'smol')); return '\u0000' + (chunks.length - 1) + '\u0000'; });
-      html = html.replace(/\\ce\{([^{}]*(?:\{[^{}]*\}[^{}]*)*)\}/g, (m, f) => { chunks.push(J.toHtml(f, true)); return '\u0000' + (chunks.length - 1) + '\u0000'; });
-      html = esc(html)
-        .replace(/\^\{([^{}]*)\}/g, '<sup>$1</sup>')
-        .replace(/_\{([^{}]*)\}/g, '<sub>$1</sub>')
-        .replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>')
-        .replace(/\n/g, '<br>')
-        .replace(/\u0000(\d+)\u0000/g, (m, k) => chunks[+k]).replace(/\u0001/g, '$');
-      return '<p>' + html + '</p>';
+      const b = para.trim();
+      if (!b) return '';
+      const g = b.match(/^\\graph\s*\{([\s\S]*)\}$/);
+      if (g) return graphSvg(g[1]);
+      if (isTableBlock(b)) return tableHtml(b);
+      return '<p>' + renderInline(para) + '</p>';
     }).join('');
   }
 
@@ -827,6 +1001,77 @@
     return b;
   }
 
+
+  /* ───────── 그림 올리기 ───────── */
+  const IMG_BUCKET = 'problem-images';
+  // 큰 사진은 가로 1400px로 줄여 올린다(선 그림은 그대로)
+  function shrinkImage(file, maxW) {
+    return new Promise((res) => {
+      if (!/^image\//.test(file.type) || /svg|gif/.test(file.type) || !window.createImageBitmap) return res(file);
+      createImageBitmap(file).then((bm) => {
+        if (bm.width <= maxW && file.size <= 800000) { bm.close && bm.close(); return res(file); }
+        const r = Math.min(1, maxW / bm.width);
+        const c = document.createElement('canvas');
+        c.width = Math.round(bm.width * r); c.height = Math.round(bm.height * r);
+        c.getContext('2d').drawImage(bm, 0, 0, c.width, c.height);
+        bm.close && bm.close();
+        const type = file.type === 'image/png' ? 'image/png' : 'image/jpeg';
+        c.toBlob((b) => res(b || file), type, 0.88);
+      }).catch(() => res(file));
+    });
+  }
+  async function uploadImage(file) {
+    const blob = await shrinkImage(file, 1400);
+    if (ON.on) {
+      if (!ON.admin) throw new Error('관리자만 그림을 올릴 수 있습니다.');
+      const ext = ((blob.type || file.type).split('/')[1] || 'png').replace('jpeg', 'jpg').replace('+xml', '');
+      const path = `${new Date().toISOString().slice(0, 10)}/${Date.now().toString(36)}${Math.random().toString(36).slice(2, 7)}.${ext}`;
+      const { error } = await sb.storage.from(IMG_BUCKET).upload(path, blob, { contentType: blob.type || file.type, cacheControl: '31536000' });
+      if (error) throw new Error(/bucket/i.test(error.message) ? `저장소 '${IMG_BUCKET}'가 없습니다. board.sql처럼 storage.sql을 한 번 실행하세요.` : error.message);
+      return sb.storage.from(IMG_BUCKET).getPublicUrl(path).data.publicUrl;
+    }
+    if (blob.size > 400000) throw new Error('로컬 모드에서는 400KB 이하 그림만 넣을 수 있습니다.');
+    return await new Promise((res, rej) => { const r = new FileReader(); r.onload = () => res(r.result); r.onerror = () => rej(new Error('파일을 읽지 못했습니다.')); r.readAsDataURL(blob); });
+  }
+
+  const TBL_TPL = '| 항목 | 값 |\n|---|---:|\n| 가 | 1.0 |\n| 나 | 2.0 |';
+  const GRAPH_TPL = '\\graph{\n  제목: 그래프\n  x: 0..10\n  y: x^2\n  x축: 시간 (s)\n  y축: 농도 (M)\n}';
+  // 본문·해설 입력칸 위에 붙는 도구 줄: 수식·그림·표·그래프
+  function editTools(ta, mode) {
+    const bar = document.createElement('div');
+    bar.className = 'row fxbar';
+    bar.append(fxBtn(ta, 'tex', () => ta, mode || 'numeric'));
+    const file = document.createElement('input');
+    file.type = 'file'; file.accept = 'image/*'; file.hidden = true;
+    const img = document.createElement('button');
+    img.type = 'button'; img.className = 'btn ghost fxb'; img.textContent = '그림 올리기';
+    const msg = document.createElement('span');
+    msg.className = 'sub fxmsg';
+    img.addEventListener('click', () => file.click());
+    file.addEventListener('change', async () => {
+      const f = file.files && file.files[0];
+      file.value = '';
+      if (!f) return;
+      img.disabled = true; msg.className = 'sub fxmsg'; msg.textContent = '올리는 중…';
+      try {
+        const url = await uploadImage(f);
+        const alt = f.name.replace(/\.[^.]+$/, '');
+        insertAt(ta, (ta.value && !/\n$/.test(ta.value.slice(0, ta.selectionStart)) ? '\n\n' : '') + `![${alt}](${url})` + '\n');
+        msg.textContent = '넣었습니다.';
+      } catch (e) { msg.className = 'err fxmsg'; msg.textContent = e.message || String(e); }
+      img.disabled = false;
+    });
+    const tpl = (label, text, hint) => {
+      const b = document.createElement('button');
+      b.type = 'button'; b.className = 'btn ghost fxb'; b.textContent = label; b.title = hint;
+      b.addEventListener('click', () => { insertAt(ta, '\n\n' + text + '\n\n'); msg.className = 'sub fxmsg'; msg.textContent = hint; });
+      return b;
+    };
+    bar.append(img, file, tpl('표 넣기', TBL_TPL, '칸을 고쳐 쓰면 됩니다. 구분선의 :는 정렬(---: 오른쪽, :---: 가운데)입니다.'),
+      tpl('그래프 넣기', GRAPH_TPL, 'y에 식을, x에 범위를 적습니다. 점을 찍으려면 "점: (0,1) (1,2)"처럼 적습니다.'), msg);
+    return bar;
+  }
+
   function viewEdit(id) {
     const orig = id ? getP(id) : null;
     if (id && !orig) { view.innerHTML = '<h1>문제를 찾을 수 없습니다</h1>'; return; }
@@ -838,7 +1083,7 @@
     const p = orig ? JSON.parse(JSON.stringify(orig)) : normalizeProblem({ type: 'numeric', answers: [], numeric: { relTol: 0.01 } });
     view.innerHTML = `
       <h1>${orig ? `${orig.id}번 수정` : '문제 만들기'}</h1>
-      <p class="sub">본문 표기: 빈 줄로 문단 구분 · <code>^{23}</code> 위첨자 · <code>_{a}</code> 아래첨자 · <code>\\ce{H2SO4}</code> 화학식 자동 표기 · <code>**굵게**</code> · <code>$\\frac{a}{b}$</code> LaTeX 수식 (<code>$$…$$</code>는 가운데 줄, <code>$\\ce{H2O}$</code> 화학식도 됨, 달러 기호는 <code>\\$</code>). 수식은 <b>수식 넣기</b> 단추로 보이는 대로 만들어 넣을 수도 있습니다.</p>
+      <p class="sub">본문 표기: 빈 줄로 문단 구분 · <code>^{23}</code> 위첨자 · <code>_{a}</code> 아래첨자 · <code>\\ce{H2SO4}</code> 화학식 자동 표기 · <code>**굵게**</code> · <code>$\\frac{a}{b}$</code> LaTeX 수식 (<code>$$…$$</code>는 가운데 줄, <code>$\\ce{H2O}$</code> 화학식도 됨, 달러 기호는 <code>\\$</code>). 수식·그림·표·그래프는 본문 위의 단추로 넣을 수 있습니다. 표는 <code>| 가 | 나 |</code> 줄과 <code>|---|---|</code> 구분선, 그래프는 <code>\\graph{ y: x^2 · x: 0..10 }</code> 꼴입니다.</p>
       <form class="form" id="f" novalidate>
         <div class="field"><label for="t">제목</label><input type="text" id="t" value="${esc(p.title === '제목 없음' && !orig ? '' : p.title)}" required></div>
         <div class="field"><label for="st">본문</label><textarea id="st">${esc(p.statement)}</textarea>
@@ -926,8 +1171,8 @@
     $('st').addEventListener('input', pv); pv();
     const solpv = () => { $('solpv').innerHTML = renderStatement($('sol').value) || ''; };
     $('sol').addEventListener('input', solpv); solpv();
-    view.querySelector('label[for=st]').after(fxBtn($('st'), 'tex', () => $('st'), 'numeric'));
-    view.querySelector('label[for=sol]').after(fxBtn($('sol'), 'tex', () => $('sol'), 'numeric'));
+    view.querySelector('label[for=st]').after(editTools($('st')));
+    view.querySelector('label[for=sol]').after(editTools($('sol')));
     // 보기 문장: 마지막으로 손댄 보기 칸에 넣는다
     let lastOpt = null;
     $('opts').addEventListener('focusin', (e) => { if (e.target.tagName === 'INPUT') lastOpt = e.target; });
