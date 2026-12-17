@@ -587,3 +587,9 @@ table.rank td.avh a{display:inline-flex;text-decoration:none}
   .calc-k{min-height:34px;font-size:14px}
   .calc-scr{max-height:34vh}
 }
+
+/* 홈 안내 문구 (AI로 답만 옮겨 적지 않기) */
+.hnote{margin:0 0 18px;padding:12px 14px;border:1px solid var(--rule);border-left:4px solid var(--blue);
+  border-radius:10px;background:var(--soft);color:var(--ink);font-size:14px;line-height:1.6}
+.hnote b{color:var(--blue-d)}
+.hnote a{color:var(--blue-d)}

@@ -2659,6 +2659,426 @@
     };
   }
 
+  /* ───────── 고르기 상자 (문제·사람을 검색해서 담는다) ───────── */
+  function pickerHtml(pre, label, ph, help) {
+    return `<div class="field"><span class="lbl">${label}</span>
+      <div class="row"><input type="search" id="${pre}q" placeholder="${esc(ph)}" aria-label="${esc(label)}"></div>
+      <div class="bkpick"><div id="${pre}res" class="bkres"></div>
+        <div class="bksel"><p class="sub" id="${pre}cnt"></p><div id="${pre}sel" class="pids"></div></div></div>
+      ${help ? `<p class="help">${help}</p>` : ''}</div>`;
+  }
+  function wirePicker(pre, all, chosen, fmtRow, fmtChip) {
+    const $ = (x) => document.getElementById(x);
+    const same = (a, b) => String(a) === String(b);
+    const draw = () => {
+      const s = $(pre + 'q').value.trim().toLowerCase();
+      const hit = all.filter((x) => !s || x.text.toLowerCase().includes(s) || String(x.key).includes(s)).slice(0, 60);
+      $(pre + 'res').innerHTML = hit.map((x) => `<button type="button" class="bkrow ${chosen.some((k) => same(k, x.key)) ? 'on' : ''}" data-k="${esc(String(x.key))}">${fmtRow(x, chosen.some((k) => same(k, x.key)))}</button>`).join('')
+        || '<p class="sub">찾는 것이 없습니다.</p>';
+      $(pre + 'res').querySelectorAll('[data-k]').forEach((el) => { el.onclick = () => toggle(el.dataset.k); });
+      $(pre + 'cnt').textContent = `담은 것 ${chosen.length}개`;
+      $(pre + 'sel').innerHTML = chosen.map((k) => {
+        const x = all.find((y) => same(y.key, k)) || { key: k, text: String(k) };
+        return `<button type="button" class="pidl okl" data-k="${esc(String(k))}" title="눌러서 빼기">${fmtChip(x)}</button>`;
+      }).join('') || '<span class="sub">아직 없습니다.</span>';
+      $(pre + 'sel').querySelectorAll('[data-k]').forEach((el) => { el.onclick = () => toggle(el.dataset.k); });
+    };
+    const toggle = (k) => {
+      const x = all.find((y) => same(y.key, k));
+      const key = x ? x.key : k;
+      const i = chosen.findIndex((c) => same(c, key));
+      if (i >= 0) chosen.splice(i, 1); else chosen.push(key);
+      draw();
+    };
+    $(pre + 'q').addEventListener('input', draw);
+    draw();
+  }
+  const probItems = () => db.problems.map((p) => ({ key: p.id, text: `${p.id} ${p.title}`, p }));
+  const probRow = (x) => `<span class="n">${x.p.id}</span><span class="dot ${diffOf(x.p).c}"></span><span class="bkrt">${esc(x.p.title)}</span>`;
+  const probChip = (x) => `<span class="dot ${x.p ? diffOf(x.p).c : ''}"></span>${x.key}`;
+  const personRow = (x, on) => `<span class="bkrt">${esc(x.text)}</span><span class="sub">${on ? '담음 · 눌러서 빼기' : '눌러서 담기'}</span>`;
+  const personChip = (x) => esc(x.text);
+
+  /* 기한 표시 */
+  function dueText(ts) {
+    if (!ts) return '기한 없음';
+    const t = Date.parse(ts);
+    if (!t) return '기한 없음';
+    const d = new Date(t), p = (n) => String(n).padStart(2, '0');
+    const when = `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`;
+    const left = Math.ceil((t - Date.now()) / 864e5);
+    if (t < Date.now()) return `${when} 마감 · 지났습니다`;
+    if (left <= 1) return `${when}까지 · 오늘까지`;
+    if (left <= 7) return `${when}까지 · ${left}일 남음`;
+    return `${when}까지`;
+  }
+  const toLocalInput = (ts) => {
+    if (!ts) return '';
+    const d = new Date(ts), p = (n) => String(n).padStart(2, '0');
+    return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}T${p(d.getHours())}:${p(d.getMinutes())}`;
+  };
+  async function peopleList() {
+    if (!ON.on) return [];
+    const { data } = await sb.rpc('ranking', { lim: 1000 });
+    return (data || []).map((r) => ({ key: r.user_id, text: r.nickname }));
+  }
+  async function solvedCounts(pids) {
+    if (!ON.on || !pids.length) return new Map();
+    const { data, error } = await sb.rpc('solved_counts', { pids });
+    if (error) return new Map();
+    return new Map((data || []).map((r) => [r.user_id, r.done]));
+  }
+  const notReady = (what, file) => `<p class="err">${what} 표가 아직 없습니다. <code>${file}</code>을 Supabase에서 한 번 실행해 주세요.</p>`;
+  const missing = (e) => e && /does not exist|schema cache/i.test(e.message || '');
+
+  /* ───────── 숙제: 관리자가 사람을 골라 문제와 기한을 준다 ───────── */
+  async function loadHw() {
+    const [{ data: hs, error }, { data: ts }] = await Promise.all([
+      sb.from('homeworks').select('id, title, description, problem_ids, due_at, created_by, created_at'),
+      sb.from('homework_targets').select('homework_id, user_id'),
+    ]);
+    if (error) return { error };
+    const by = new Map();
+    for (const t of ts || []) { const k = Number(t.homework_id); by.set(k, [...(by.get(k) || []), t.user_id]); }
+    const list = (hs || []).map((h) => ({
+      id: Number(h.id), title: h.title, description: h.description || '',
+      problem_ids: (h.problem_ids || []).map(Number), due_at: h.due_at, created_by: h.created_by,
+      targets: by.get(Number(h.id)) || [],
+    })).sort((a, b) => (Date.parse(a.due_at || 0) || 9e15) - (Date.parse(b.due_at || 0) || 9e15) || b.id - a.id);
+    return { list };
+  }
+  const hwProgress = (h, set) => {
+    const ids = h.problem_ids.filter((id) => getP(id));
+    const done = ids.filter((id) => set.has(id)).length;
+    return { ids, done, total: ids.length, frac: ids.length ? done / ids.length : 0, ok: ids.length > 0 && done === ids.length };
+  };
+  function hwCard(h, set, mineTag) {
+    const g = hwProgress(h, set);
+    const late = h.due_at && Date.parse(h.due_at) < Date.now() && !g.ok;
+    return `<a class="bkcard ${g.ok ? 'done' : ''}" href="#hw-${h.id}">
+      <span class="bkb">${g.ok ? '✅' : late ? '⏰' : '📘'}</span>
+      <span class="bkt"><b>${esc(h.title)}</b>${mineTag || ''}
+        <span class="pbar"><i style="width:${(g.frac * 100).toFixed(1)}%"></i></span>
+        <span class="sub">${g.done} / ${g.total} 문제 · ${esc(dueText(h.due_at))}${g.ok ? ' · <b class="okx">다 했습니다</b>' : ''}</span></span></a>`;
+  }
+
+  async function viewHw() {
+    if (!ON.on) { view.innerHTML = '<h1>숙제</h1><p class="sub">숙제는 서버에 연결된 사이트에서 쓰는 기능입니다. 이 화면은 이 브라우저에만 저장하는 연습용입니다.</p>'; return; }
+    if (!ON.user) { view.innerHTML = '<h1>숙제</h1><p class="sub">로그인하면 받은 숙제를 볼 수 있습니다.</p><div class="row"><a class="btn pri" href="#login">로그인</a></div>'; return; }
+    view.innerHTML = '<p class="sub">불러오는 중…</p>';
+    const here = location.hash;
+    const r = await loadHw();
+    if (location.hash !== here) return;
+    if (r.error) { view.innerHTML = `<h1>숙제</h1>${missing(r.error) ? notReady('숙제', 'study.sql') : `<p class="err">${esc(r.error.message)}</p>`}`; return; }
+    const set = solvedPids();
+    const mine = r.list.filter((h) => h.targets.includes(ON.user.id));
+    const others = ON.admin ? r.list.filter((h) => !h.targets.includes(ON.user.id)) : [];
+    view.innerHTML = `
+      <h1>숙제</h1>
+      <p class="sub">관리자가 사람을 골라 문제와 기한을 정해 주는 묶음입니다. 숙제의 문제를 풀면 자동으로 채워집니다.</p>
+      ${ON.admin ? '<div class="row"><a class="btn pri" href="#hw-new">숙제 내기</a></div>' : ''}
+      <h2>내가 받은 숙제 <span class="sub">${mine.length}개</span></h2>
+      ${mine.length ? `<div class="bklist">${mine.map((h) => hwCard(h, set)).join('')}</div>` : '<p class="sub">받은 숙제가 없습니다.</p>'}
+      ${ON.admin ? `<h2>내가 낸 다른 숙제 <span class="sub">${others.length}개</span></h2>
+        ${others.length ? `<div class="bklist">${others.map((h) => hwCard(h, set, `<span class="sub bkd">받은 사람 ${h.targets.length}명</span>`)).join('')}</div>` : '<p class="sub">없습니다.</p>'}` : ''}`;
+  }
+
+  async function viewHwOne(id) {
+    if (!ON.on || !ON.user) { location.hash = 'hw'; return; }
+    view.innerHTML = '<p class="sub">불러오는 중…</p>';
+    const here = location.hash;
+    const r = await loadHw();
+    if (location.hash !== here) return;
+    if (r.error) { view.innerHTML = `<h1>숙제</h1>${missing(r.error) ? notReady('숙제', 'study.sql') : `<p class="err">${esc(r.error.message)}</p>`}`; return; }
+    const h = r.list.find((x) => x.id === +id);
+    if (!h) { view.innerHTML = '<h1>숙제를 찾을 수 없습니다</h1><p class="sub">내가 받은 숙제만 볼 수 있습니다. <a href="#hw">목록으로</a></p>'; return; }
+    const set = solvedPids();
+    const g = hwProgress(h, set);
+    let board = '';
+    if (ON.admin && h.targets.length) {
+      const [people, counts] = await Promise.all([peopleList(), solvedCounts(g.ids)]);
+      if (location.hash !== here) return;
+      const nick = new Map(people.map((p) => [p.key, p.text]));
+      board = `<h2>받은 사람 <span class="sub">${h.targets.length}명</span></h2>
+        <div class="scroll"><table><thead><tr><th>닉네임</th><th class="n">푼 문제</th><th>진행</th><th class="n">상태</th></tr></thead><tbody>
+        ${h.targets.map((uid) => {
+          const done = counts.get(uid) || 0;
+          const ok = g.total > 0 && done >= g.total;
+          return `<tr class="${ok ? 'solved' : ''}"><td><a href="#user-${uid}">${esc(nick.get(uid) || '(알 수 없음)')}</a></td>
+            <td class="n">${done} / ${g.total}</td>
+            <td class="barc"><div class="pbar"><i style="width:${g.total ? (done / g.total) * 100 : 0}%"></i></div></td>
+            <td class="n">${ok ? '<span class="badge AC">완료</span>' : '–'}</td></tr>`;
+        }).join('')}</tbody></table></div>`;
+    }
+    const rows = g.ids.map((pid) => {
+      const p = getP(pid), d = diffOf(p), ok = set.has(pid);
+      return `<tr class="${ok ? 'solved' : ''}"><td class="n"><a href="#p-${p.id}">${p.id}</a></td><td>${diffBadge(p)}</td>
+        <td><a href="#p-${p.id}">${esc(p.title)}</a></td><td class="n">${d.xp} XP</td><td class="n">${ok ? '<span class="badge AC">해결</span>' : '–'}</td></tr>`;
+    }).join('');
+    view.innerHTML = `
+      <h1>${g.ok ? '✅' : '📘'} ${esc(h.title)}</h1>
+      ${h.description ? `<div class="stmt">${renderStatement(h.description)}</div>` : ''}
+      <div class="bkprog"><div class="pbar"><i style="width:${(g.frac * 100).toFixed(1)}%"></i></div>
+        <p class="sub">${g.done} / ${g.total} 문제 · ${esc(dueText(h.due_at))}${g.ok ? ' · <b class="okx">다 했습니다</b>' : ''}</p></div>
+      <div class="row"><a class="btn ghost" href="#hw">목록</a>${ON.admin ? `<a class="btn ghost" href="#hw-edit-${h.id}">수정</a>` : ''}</div>
+      <div class="scroll"><table><thead><tr><th class="n">번호</th><th>난이도</th><th>제목</th><th class="n">XP</th><th class="n">상태</th></tr></thead>
+        <tbody>${rows || '<tr><td colspan="5" class="sub">문제가 없습니다.</td></tr>'}</tbody></table></div>
+      ${board}`;
+  }
+
+  async function viewHwEdit(id) {
+    if (!ON.on || !ON.admin) { view.innerHTML = '<h1>관리자 전용</h1><p class="sub">숙제는 관리자만 낼 수 있습니다. <a href="#hw">숙제 보기</a></p>'; return; }
+    view.innerHTML = '<p class="sub">불러오는 중…</p>';
+    const here = location.hash;
+    const [r, people] = await Promise.all([loadHw(), peopleList()]);
+    if (location.hash !== here) return;
+    if (r.error) { view.innerHTML = `<h1>숙제</h1>${missing(r.error) ? notReady('숙제', 'study.sql') : `<p class="err">${esc(r.error.message)}</p>`}`; return; }
+    const orig = id ? r.list.find((x) => x.id === +id) : null;
+    if (id && !orig) { view.innerHTML = '<h1>숙제를 찾을 수 없습니다</h1>'; return; }
+    const chosen = orig ? orig.problem_ids.slice() : [];
+    const who = orig ? orig.targets.slice() : [];
+    view.innerHTML = `
+      <h1>${orig ? '숙제 수정' : '숙제 내기'}</h1>
+      <form class="form" id="hf" novalidate>
+        <div class="field"><label for="ht">제목</label><input type="text" id="ht" value="${esc(orig ? orig.title : '')}" placeholder="예: 12월 셋째 주 숙제" required></div>
+        <div class="field"><label for="hd">설명 <span class="sub" style="font-weight:400">(본문과 같은 표기를 쓸 수 있습니다)</span></label>
+          <textarea id="hd" style="min-height:80px">${esc(orig ? orig.description : '')}</textarea></div>
+        <div class="field"><label for="hdue">기한</label><input type="datetime-local" id="hdue" value="${toLocalInput(orig && orig.due_at)}">
+          <p class="help">비워 두면 기한 없는 숙제가 됩니다.</p></div>
+        ${pickerHtml('hp', '문제 고르기', '제목·번호·태그로 찾기', '담은 문제를 다시 누르면 빠집니다.')}
+        ${pickerHtml('hu', '받을 사람 고르기', '닉네임으로 찾기', '고른 사람에게만 이 숙제가 보입니다.')}
+        <p id="hmsg2" class="err" aria-live="polite"></p>
+        <div class="row"><button class="btn pri" type="submit">저장</button>
+          <a class="btn ghost" href="${orig ? '#hw-' + orig.id : '#hw'}">취소</a>
+          ${orig ? '<button type="button" class="btn ghost danger" id="hdel">삭제</button>' : ''}</div>
+      </form>`;
+    wirePicker('hp', probItems(), chosen, probRow, probChip);
+    wirePicker('hu', people, who, personRow, personChip);
+    const $ = (x) => document.getElementById(x);
+    const del = $('hdel');
+    if (del) armBtn(del, '삭제', async () => {
+      const { error } = await sb.from('homeworks').delete().eq('id', orig.id);
+      if (error) { $('hmsg2').textContent = '삭제 실패: ' + error.message; return; }
+      location.hash = 'hw';
+    });
+    $('hf').onsubmit = async (e) => {
+      e.preventDefault();
+      const msg = $('hmsg2');
+      const title = $('ht').value.trim();
+      if (!title) { msg.className = 'err'; msg.textContent = '제목을 적어 주세요.'; return; }
+      if (!chosen.length) { msg.className = 'err'; msg.textContent = '문제를 하나 이상 담아 주세요.'; return; }
+      if (!who.length) { msg.className = 'err'; msg.textContent = '받을 사람을 하나 이상 골라 주세요.'; return; }
+      const dueRaw = $('hdue').value;
+      const row = {
+        title, description: $('hd').value, problem_ids: chosen.map(Number),
+        due_at: dueRaw ? new Date(dueRaw).toISOString() : null,
+      };
+      msg.className = 'sub'; msg.textContent = '저장하는 중…';
+      let hid = orig ? orig.id : null;
+      if (orig) {
+        const { error } = await sb.from('homeworks').update(row).eq('id', orig.id);
+        if (error) { msg.className = 'err'; msg.textContent = '저장 실패: ' + error.message; return; }
+      } else {
+        const { data, error } = await sb.from('homeworks').insert({ ...row, created_by: ON.user.id }).select('id').maybeSingle();
+        if (error) { msg.className = 'err'; msg.textContent = missing(error) ? 'homeworks 표가 없습니다. study.sql을 한 번 실행하세요.' : '저장 실패: ' + error.message; return; }
+        hid = data && data.id;
+      }
+      await sb.from('homework_targets').delete().eq('homework_id', hid);
+      if (who.length) {
+        const { error } = await sb.from('homework_targets').insert(who.map((uid) => ({ homework_id: hid, user_id: uid })));
+        if (error) { msg.className = 'err'; msg.textContent = '받을 사람 저장 실패: ' + error.message; return; }
+      }
+      location.hash = 'hw-' + hid;
+    };
+  }
+
+  /* ───────── 그룹: 여러 사람이 함께 쓰는 문제집과 목표 ───────── */
+  async function loadGroups() {
+    const [{ data: gs, error }, { data: ms }] = await Promise.all([
+      sb.from('groups').select('id, name, description, book_ids, problem_ids, goal, goal_count, goal_due, owner, created_at'),
+      sb.from('group_members').select('group_id, user_id'),
+    ]);
+    if (error) return { error };
+    const by = new Map();
+    for (const m of ms || []) { const k = Number(m.group_id); by.set(k, [...(by.get(k) || []), m.user_id]); }
+    const list = (gs || []).map((g) => ({
+      id: Number(g.id), name: g.name, description: g.description || '',
+      book_ids: (g.book_ids || []).map(Number), problem_ids: (g.problem_ids || []).map(Number),
+      goal: g.goal || '', goal_count: +g.goal_count || 0, goal_due: g.goal_due, owner: g.owner,
+      members: by.get(Number(g.id)) || [],
+    })).sort((a, b) => b.id - a.id);
+    return { list };
+  }
+  function groupPids(g) {
+    const ids = new Set(g.problem_ids.filter((id) => getP(id)));
+    for (const bid of g.book_ids) { const b = getB(bid); if (b) for (const pid of b.problem_ids) if (getP(pid)) ids.add(pid); }
+    return [...ids].sort((a, b) => a - b);
+  }
+  const groupTarget = (g, total) => (g.goal_count > 0 ? Math.min(g.goal_count, total || g.goal_count) : total);
+
+  async function viewGroups() {
+    if (!ON.on) { view.innerHTML = '<h1>그룹</h1><p class="sub">그룹은 서버에 연결된 사이트에서 여러 사람이 함께 쓰는 기능입니다.</p>'; return; }
+    view.innerHTML = '<p class="sub">불러오는 중…</p>';
+    const here = location.hash;
+    const r = await loadGroups();
+    if (location.hash !== here) return;
+    if (r.error) { view.innerHTML = `<h1>그룹</h1>${missing(r.error) ? notReady('그룹', 'study.sql') : `<p class="err">${esc(r.error.message)}</p>`}`; return; }
+    const me = ON.user ? ON.user.id : null;
+    const mine = r.list.filter((g) => me && (g.members.includes(me) || g.owner === me));
+    const rest = r.list.filter((g) => !mine.includes(g));
+    const card = (g) => {
+      const pids = groupPids(g);
+      return `<a class="bkcard" href="#group-${g.id}">
+        <span class="bkb">👥</span>
+        <span class="bkt"><b>${esc(g.name)}</b>${g.description ? `<span class="sub bkd">${renderInline(g.description.split('\n')[0])}</span>` : ''}
+          <span class="sub">사람 ${g.members.length}명 · 문제 ${pids.length}개${g.goal ? ` · 목표 ${esc(g.goal)}` : ''}${g.goal_due ? ` · ${esc(dueText(g.goal_due))}` : ''}</span></span></a>`;
+    };
+    view.innerHTML = `
+      <h1>그룹</h1>
+      <p class="sub">함께 풀 문제집과 목표를 정해 두고, 누가 어디까지 했는지 한눈에 봅니다. 누구나 만들 수 있고 사람을 골라 넣을 수 있습니다.</p>
+      ${ON.user ? '<div class="row"><a class="btn pri" href="#group-new">그룹 만들기</a></div>'
+        : '<div class="row"><a class="btn pri" href="#login">로그인</a><span class="sub">로그인하면 그룹을 만들 수 있습니다.</span></div>'}
+      <h2>내 그룹 <span class="sub">${mine.length}개</span></h2>
+      ${mine.length ? `<div class="bklist">${mine.map(card).join('')}</div>` : '<p class="sub">아직 속한 그룹이 없습니다.</p>'}
+      <h2>모든 그룹 <span class="sub">${rest.length}개</span></h2>
+      ${rest.length ? `<div class="bklist">${rest.map(card).join('')}</div>` : '<p class="sub">없습니다.</p>'}`;
+  }
+
+  async function viewGroup(id) {
+    if (!ON.on) { location.hash = 'groups'; return; }
+    view.innerHTML = '<p class="sub">불러오는 중…</p>';
+    const here = location.hash;
+    const r = await loadGroups();
+    if (location.hash !== here) return;
+    if (r.error) { view.innerHTML = `<h1>그룹</h1>${missing(r.error) ? notReady('그룹', 'study.sql') : `<p class="err">${esc(r.error.message)}</p>`}`; return; }
+    const g = r.list.find((x) => x.id === +id);
+    if (!g) { view.innerHTML = '<h1>그룹을 찾을 수 없습니다</h1><p><a href="#groups">목록으로</a></p>'; return; }
+    const pids = groupPids(g);
+    const [people, counts] = await Promise.all([peopleList(), solvedCounts(pids)]);
+    if (location.hash !== here) return;
+    const nick = new Map(people.map((p) => [p.key, p.text]));
+    const me = ON.user ? ON.user.id : null;
+    const canEdit = !!me && (g.owner === me || ON.admin);
+    const target = groupTarget(g, pids.length);
+    const rows = g.members.map((uid) => {
+      const done = counts.get(uid) || 0;
+      const ok = target > 0 && done >= target;
+      return { uid, done, ok };
+    }).sort((a, b) => b.done - a.done);
+    const total = rows.reduce((n, x) => n + x.done, 0);
+    const bookNames = g.book_ids.map((bid) => getB(bid)).filter(Boolean);
+    const set = solvedPids();
+    view.innerHTML = `
+      <h1>👥 ${esc(g.name)}</h1>
+      ${g.description ? `<div class="stmt">${renderStatement(g.description)}</div>` : ''}
+      <p class="sub">만든 사람 ${g.owner ? `<a href="#user-${g.owner}">${esc(nick.get(g.owner) || '(알 수 없음)')}</a>` : '(알 수 없음)'} · 사람 ${g.members.length}명 · 함께 풀 문제 ${pids.length}개</p>
+      ${g.goal || g.goal_count || g.goal_due ? `<div class="bkprog">
+        <p class="sub"><b>목표</b> ${g.goal ? esc(g.goal) : `문제 ${target}개 풀기`}${g.goal_count ? ` · 한 사람당 ${g.goal_count}문제` : ''} · ${esc(dueText(g.goal_due))}</p>
+        <div class="pbar"><i style="width:${rows.length && target ? Math.min(100, (rows.filter((x) => x.ok).length / rows.length) * 100) : 0}%"></i></div>
+        <p class="sub">목표를 채운 사람 ${rows.filter((x) => x.ok).length} / ${rows.length}명 · 그룹 전체 ${total}문제</p></div>` : ''}
+      <div class="row"><a class="btn ghost" href="#groups">목록</a>${canEdit ? `<a class="btn ghost" href="#group-edit-${g.id}">수정</a>` : ''}
+        ${me && g.members.includes(me) && !canEdit ? '<button type="button" class="btn ghost" id="gleave">나가기</button>' : ''}</div>
+      <h2>사람별 진행 <span class="sub">${rows.length}명</span></h2>
+      <div class="scroll"><table><thead><tr><th>닉네임</th><th class="n">푼 문제</th><th>진행</th><th class="n">목표</th></tr></thead><tbody>
+        ${rows.map((x) => `<tr class="${x.ok ? 'solved' : ''}"><td><a href="#user-${x.uid}">${esc(nick.get(x.uid) || '(알 수 없음)')}</a>${x.uid === g.owner ? '<span class="admtag">(방장)</span>' : ''}</td>
+          <td class="n">${x.done} / ${target || pids.length}</td>
+          <td class="barc"><div class="pbar"><i style="width:${target ? Math.min(100, (x.done / target) * 100) : 0}%"></i></div></td>
+          <td class="n">${x.ok ? '<span class="badge AC">달성</span>' : '–'}</td></tr>`).join('') || '<tr><td colspan="4" class="sub">아직 사람이 없습니다.</td></tr>'}
+      </tbody></table></div>
+      ${bookNames.length ? `<h2>함께 보는 문제집</h2><div class="bklist">${bookNames.map((b) => {
+        const pr = bookProgress(b, set);
+        return `<a class="bkcard ${pr.ok ? 'done' : ''}" href="#book-${b.id}"><span class="bkb">${esc(b.badge)}</span>
+          <span class="bkt"><b>${esc(b.title)}</b><span class="pbar"><i style="width:${(pr.frac * 100).toFixed(1)}%"></i></span>
+          <span class="sub">내 진행 ${pr.done} / ${pr.total}</span></span></a>`;
+      }).join('')}</div>` : ''}
+      <h2>함께 풀 문제 <span class="sub">${pids.length}개</span></h2>
+      <div class="pids">${pids.map((pid) => { const p = getP(pid), d = diffOf(p);
+        return `<a class="pidl ${set.has(pid) ? 'okl' : 'nol'}" href="#p-${pid}" title="${esc(p.title)} · ${d.name}"><span class="dot ${d.c}"></span>${pid}</a>`;
+      }).join('') || '<p class="sub">아직 없습니다.</p>'}</div>`;
+    const lv = document.getElementById('gleave');
+    if (lv) armBtn(lv, '나가기', async () => {
+      const { error } = await sb.from('group_members').delete().eq('group_id', g.id).eq('user_id', me);
+      if (error) { alert('나가지 못했습니다: ' + error.message); return; }
+      location.hash = 'groups';
+    });
+  }
+
+  async function viewGroupEdit(id) {
+    if (!ON.on || !ON.user) { view.innerHTML = '<h1>그룹</h1><p class="sub">로그인하면 그룹을 만들 수 있습니다.</p><div class="row"><a class="btn pri" href="#login">로그인</a></div>'; return; }
+    view.innerHTML = '<p class="sub">불러오는 중…</p>';
+    const here = location.hash;
+    const [r, people] = await Promise.all([loadGroups(), peopleList()]);
+    if (location.hash !== here) return;
+    if (r.error) { view.innerHTML = `<h1>그룹</h1>${missing(r.error) ? notReady('그룹', 'study.sql') : `<p class="err">${esc(r.error.message)}</p>`}`; return; }
+    const orig = id ? r.list.find((x) => x.id === +id) : null;
+    if (id && !orig) { view.innerHTML = '<h1>그룹을 찾을 수 없습니다</h1>'; return; }
+    const me = ON.user.id;
+    if (orig && !(orig.owner === me || ON.admin)) { view.innerHTML = '<h1>그룹</h1><p class="sub">만든 사람과 관리자만 고칠 수 있습니다.</p>'; return; }
+    const chosen = orig ? orig.problem_ids.slice() : [];
+    const who = orig ? orig.members.slice() : [me];
+    const bks = books().slice().sort((a, b) => a.sort - b.sort || a.id - b.id);
+    let bids = orig ? orig.book_ids.slice() : [];
+    view.innerHTML = `
+      <h1>${orig ? '그룹 수정' : '그룹 만들기'}</h1>
+      <form class="form" id="gf" novalidate>
+        <div class="field"><label for="gn">이름</label><input type="text" id="gn" value="${esc(orig ? orig.name : '')}" placeholder="예: 화학 스터디" required></div>
+        <div class="field"><label for="gd">설명</label><textarea id="gd" style="min-height:70px">${esc(orig ? orig.description : '')}</textarea></div>
+        ${bks.length ? `<div class="field"><span class="lbl">공동 문제집</span>
+          <div class="choice">${bks.map((b) => `<label><input type="checkbox" class="gbk" value="${b.id}"${bids.includes(b.id) ? ' checked' : ''}> ${esc(b.badge)} ${esc(b.title)} <span class="sub" style="margin:0">${b.problem_ids.length}문제</span></label>`).join('')}</div>
+          <p class="help">고른 문제집의 문제가 그룹의 함께 풀 문제에 들어갑니다.</p></div>` : ''}
+        ${pickerHtml('gp', '문제 더 담기 (문제집 말고 낱개로)', '제목·번호·태그로 찾기', '')}
+        <div class="two">
+          <div class="field"><label for="gg">목표</label><input type="text" id="gg" maxlength="200" value="${esc(orig ? orig.goal : '')}" placeholder="예: 이번 주에 10문제"></div>
+          <div class="field"><label for="gc">한 사람당 목표 문제 수</label><input type="number" id="gc" min="0" step="1" value="${orig ? orig.goal_count : 0}">
+            <p class="help">0이면 함께 풀 문제 전체가 목표가 됩니다.</p></div>
+        </div>
+        <div class="field"><label for="gdue">목표 기한</label><input type="datetime-local" id="gdue" value="${toLocalInput(orig && orig.goal_due)}"></div>
+        ${pickerHtml('gu', '사람 고르기', '닉네임으로 찾기', '만든 사람은 자동으로 들어갑니다.')}
+        <p id="gmsg" class="err" aria-live="polite"></p>
+        <div class="row"><button class="btn pri" type="submit">저장</button>
+          <a class="btn ghost" href="${orig ? '#group-' + orig.id : '#groups'}">취소</a>
+          ${orig ? '<button type="button" class="btn ghost danger" id="gdel">삭제</button>' : ''}</div>
+      </form>`;
+    wirePicker('gp', probItems(), chosen, probRow, probChip);
+    wirePicker('gu', people, who, personRow, personChip);
+    const $ = (x) => document.getElementById(x);
+    view.querySelectorAll('.gbk').forEach((el) => { el.onchange = () => { bids = [...view.querySelectorAll('.gbk')].filter((x) => x.checked).map((x) => +x.value); }; });
+    const del = $('gdel');
+    if (del) armBtn(del, '삭제', async () => {
+      const { error } = await sb.from('groups').delete().eq('id', orig.id);
+      if (error) { $('gmsg').textContent = '삭제 실패: ' + error.message; return; }
+      location.hash = 'groups';
+    });
+    $('gf').onsubmit = async (e) => {
+      e.preventDefault();
+      const msg = $('gmsg');
+      const name = $('gn').value.trim();
+      if (!name) { msg.className = 'err'; msg.textContent = '이름을 적어 주세요.'; return; }
+      const dueRaw = $('gdue').value;
+      const row = {
+        name, description: $('gd').value, book_ids: bids, problem_ids: chosen.map(Number),
+        goal: $('gg').value.trim().slice(0, 200), goal_count: Math.max(0, Math.round(+$('gc').value || 0)),
+        goal_due: dueRaw ? new Date(dueRaw).toISOString() : null,
+      };
+      if (!row.book_ids.length && !row.problem_ids.length) { msg.className = 'err'; msg.textContent = '문제집이나 문제를 하나 이상 골라 주세요.'; return; }
+      msg.className = 'sub'; msg.textContent = '저장하는 중…';
+      let gid = orig ? orig.id : null;
+      if (orig) {
+        const { error } = await sb.from('groups').update(row).eq('id', orig.id);
+        if (error) { msg.className = 'err'; msg.textContent = '저장 실패: ' + error.message; return; }
+      } else {
+        const { data, error } = await sb.from('groups').insert({ ...row, owner: me }).select('id').maybeSingle();
+        if (error) { msg.className = 'err'; msg.textContent = missing(error) ? 'groups 표가 없습니다. study.sql을 한 번 실행하세요.' : '저장 실패: ' + error.message; return; }
+        gid = data && data.id;
+      }
+      const list = [...new Set([me, ...who])];
+      await sb.from('group_members').delete().eq('group_id', gid);
+      const { error: e2 } = await sb.from('group_members').insert(list.map((uid) => ({ group_id: gid, user_id: uid })));
+      if (e2) { msg.className = 'err'; msg.textContent = '사람 저장 실패: ' + e2.message; return; }
+      location.hash = 'group-' + gid;
+    };
+  }
+
   /* 마이페이지 배지 칸 */
   function badgeHtml(set, awardIds) {
     const list = books().slice().sort((a, b) => a.sort - b.sort || a.id - b.id);
@@ -2724,8 +3144,11 @@
         <form class="hform" id="hform"><input type="search" id="hq3" placeholder="문제 번호, 제목, 태그로 검색" aria-label="문제 검색"><button class="btn pri" type="submit">검색</button></form>
         <div class="hquick"><a href="#problems">문제 목록</a><a href="#books">문제집</a><a href="#wrong">오답 노트</a><a class="onl" href="#rank">랭킹</a><a class="onl" href="#board">게시판</a></div>
       </section>
+      <p class="hnote"><b>AI에게 답을 물어보고 옮겨 적지 마세요.</b> 스스로 손으로 풀어야 실력이 늘고, 시험장에는 AI가 없습니다.
+        막히면 답을 받아 오는 대신 <a href="#wrong">오답 노트</a>를 다시 보거나, 맞힌 뒤 열리는 해설을 읽고, <a class="onl" href="#board">게시판</a>에 물어보세요.</p>
       <div class="hcols">
         <div class="hmain">
+          ${ON.on && ON.user ? '<section class="hcard" id="hhw" hidden><h2>내 숙제 <a class="hmore" href="#hw">모두 보기</a></h2><div id="hhwb"></div></section>' : ''}
           ${ON.on ? '<section class="hcard"><h2>공지</h2><div id="hnotice"><p class="sub">불러오는 중…</p></div></section>' : ''}
           <section class="hcard"><h2>새로 올라온 문제 <a class="hmore" href="#problems">모두 보기</a></h2>
             <div class="scroll"><table><thead><tr><th class="n">번호</th><th>난이도</th><th>제목</th><th class="n hide-s">정답 비율</th></tr></thead><tbody>
@@ -2773,6 +3196,22 @@
         ? `<ol class="hrank">${(rk || []).map((r, i) => `<li><span class="hrn">${i + 1}</span>${avaHtml(ava.get(r.user_id), r.nickname)}<a href="#user-${r.user_id}">${esc(r.nickname)}</a><span class="sub">${r.xp} XP</span></li>`).join('')}</ol>`
         : '<p class="sub">아직 기록이 없습니다.</p>';
     }
+    const hb = document.getElementById('hhw');
+    if (hb && ON.user) {
+      const r = await loadHw().catch(() => ({ error: { message: 'x' } }));
+      if (location.hash === here && r.list) {
+        const set = solvedPids();
+        const mine = r.list.filter((h) => h.targets.includes(ON.user.id) && !hwProgress(h, set).ok);
+        if (mine.length) {
+          hb.hidden = false;
+          document.getElementById('hhwb').innerHTML = `<ul class="hlist">${mine.slice(0, 5).map((h) => {
+            const g = hwProgress(h, set);
+            const late = h.due_at && Date.parse(h.due_at) < Date.now();
+            return `<li><a href="#hw-${h.id}">${esc(h.title)}</a><span class="sub ${late ? 'okx' : ''}">${g.done}/${g.total} · ${esc(dueText(h.due_at))}</span></li>`;
+          }).join('')}</ul>`;
+        }
+      }
+    }
     const pb = document.getElementById('hposts');
     if (pb) {
       const list = (posts || []).filter((x) => !x.notice).slice(0, 5);
@@ -2792,7 +3231,7 @@
     const canEdit = !ON.on || ON.admin;
     document.body.classList.toggle('noadm', !canEdit);
     document.body.classList.toggle('online', ON.on);
-    const nav = h === 'home' ? 'home' : h === 'rank' || h.startsWith('user-') ? 'rank' : h === 'login' || h === 'signup' ? 'login' : h === 'wrong' ? 'wrong' : h.startsWith('award') ? 'awards' : h.startsWith('book') ? 'books' : h.startsWith('board') ? 'board' : h.startsWith('status') ? 'status' : h === 'new' || h.startsWith('edit') ? 'new' : h === 'data' ? 'data' : 'problems';
+    const nav = h === 'home' ? 'home' : h === 'rank' || h.startsWith('user-') ? 'rank' : h === 'login' || h === 'signup' ? 'login' : h === 'wrong' ? 'wrong' : h.startsWith('award') ? 'awards' : h.startsWith('hw') ? 'hw' : h.startsWith('group') ? 'groups' : h.startsWith('book') ? 'books' : h.startsWith('board') ? 'board' : h.startsWith('status') ? 'status' : h === 'new' || h.startsWith('edit') ? 'new' : h === 'data' ? 'data' : 'problems';
     document.querySelectorAll('nav a').forEach((a) => a.classList.toggle('on', a.dataset.nav === nav));
     if (!canEdit && (h === 'book-new' || /^book-edit-/.test(h))) { view.innerHTML = '<h1>관리자 전용</h1><p class="sub">문제집은 관리자만 만들 수 있습니다. <a href="#books">문제집 보기</a></p>'; return; }
     if (!canEdit && (h === 'award-new' || /^award-edit-/.test(h))) { view.innerHTML = '<h1>관리자 전용</h1><p class="sub">배지는 관리자만 만들 수 있습니다. <a href="#awards">배지 보기</a></p>'; return; }
@@ -2811,6 +3250,14 @@
     else if (h === 'book-new') viewBookEdit(null);
     else if ((m = h.match(/^book-edit-(\d+)$/))) viewBookEdit(m[1]);
     else if ((m = h.match(/^book-(\d+)$/))) viewBook(m[1]);
+    else if (h === 'hw') viewHw();
+    else if (h === 'hw-new') viewHwEdit(null);
+    else if ((m = h.match(/^hw-edit-(\d+)$/))) viewHwEdit(m[1]);
+    else if ((m = h.match(/^hw-(\d+)$/))) viewHwOne(m[1]);
+    else if (h === 'groups') viewGroups();
+    else if (h === 'group-new') viewGroupEdit(null);
+    else if ((m = h.match(/^group-edit-(\d+)$/))) viewGroupEdit(m[1]);
+    else if ((m = h.match(/^group-(\d+)$/))) viewGroup(m[1]);
     else if (h === 'awards') viewAwards();
     else if (h === 'award-new') viewAwardEdit(null);
     else if ((m = h.match(/^award-edit-(\d+)$/))) viewAwardEdit(m[1]);
