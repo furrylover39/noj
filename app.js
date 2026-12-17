@@ -51,7 +51,7 @@
   const xpNeed = (L) => 10 * (L - 1) ** 2;
   function myXp() {
     const base = db.problems.reduce((sum, p) => sum + (statsOf(p.id).solved ? diffOf(p).xp : 0), 0);
-    return base + bookBonus(solvedPids());
+    return base + bookBonus(solvedPids()) + awardBonus(myAwardIds());
   }
   function levelInfo(xp) {
     let L = 1;
@@ -1629,7 +1629,7 @@
     try {
       const { data: { session } } = await sb.auth.getSession();
       ON.user = session ? session.user : null;
-      await Promise.all([loadProblems(), refreshStats(), loadMe(), loadBooks()]);
+      await Promise.all([loadProblems(), refreshStats(), loadMe(), loadBooks(), loadAwards()]);
       ON.loaded = true;
     } catch (e) {
       view.innerHTML = `<h1>서버에 연결하지 못했습니다</h1><p class="err">${esc(e.message || e)}</p><p class="sub">잠시 뒤 새로 고침해 보세요.</p>`;
@@ -2071,15 +2071,18 @@
     const here = location.hash;
     let name = '내 기록', rows, rank = null, isMe = true, isAdm = false;
     let deco = { avatar: '', banner: '', status: '', color: '', name: '' };
+    let aIds = [];
     if (ON.on) {
       if (uid === 'me') { if (!ON.user) { location.hash = 'login'; return; } uid = ON.user.id; }
       isMe = !!ON.user && ON.user.id === uid;
-      const [{ data: prof }, { data: sol, error }, { data: rk }, { data: adm }] = await Promise.all([
+      const [{ data: prof }, { data: sol, error }, { data: rk }, { data: adm }, aw] = await Promise.all([
         sb.from('profiles').select('*').eq('id', uid).maybeSingle(),
         sb.rpc('user_solved', { uid }),
         sb.rpc('ranking', { lim: 1000 }),
         sb.rpc('admin_ids'),
+        sb.from('user_awards').select('award_id').eq('user_id', uid),
       ]);
+      aIds = (((aw && aw.data) || [])).map((r) => Number(r.award_id));
       if (location.hash !== here) return;
       if (error) { view.innerHTML = `<h1>마이페이지</h1><p class="err">${esc(error.message)}</p>`; return; }
       if (!prof) { view.innerHTML = '<h1>사용자를 찾을 수 없습니다</h1><p><a href="#rank">랭킹으로</a></p>'; return; }
@@ -2089,13 +2092,13 @@
       rows = (sol || []).map((r) => ({ pid: Number(r.problem_id), first: r.first_ac ? Date.parse(r.first_ac) : null, tries: r.tries, acs: r.acs }));
       const i = (rk || []).findIndex((r) => r.user_id === uid);
       if (i >= 0) rank = i + 1;
-    } else { rows = rowsFromSubs(db.submissions); deco = { ...deco, ...(db.me || {}), name: name }; }
+    } else { rows = rowsFromSubs(db.submissions); deco = { ...deco, ...(db.me || {}), name: name }; aIds = myAwardIds(); }
     const byId = new Map(db.problems.map((p) => [p.id, p]));
     rows = rows.filter((r) => byId.has(r.pid));
     const solved = rows.filter((r) => r.first != null).sort((a, b) => a.pid - b.pid);
     const failed = rows.filter((r) => r.first == null).sort((a, b) => a.pid - b.pid);
     const solvedSet = new Set(solved.map((r) => r.pid));
-    const bonus = bookBonus(solvedSet);
+    const bonus = bookBonus(solvedSet) + awardBonus(aIds);
     const xp = solved.reduce((s, r) => s + diffOf(byId.get(r.pid)).xp, 0) + bonus;
     const v = levelInfo(xp);
     const tries = rows.reduce((s, r) => s + r.tries, 0), acs = rows.reduce((s, r) => s + r.acs, 0);
@@ -2151,7 +2154,7 @@
       <div class="pids">${solved.map(pidLink).join('') || '<p class="sub">아직 없습니다.</p>'}</div>
       <h2>시도했지만 맞지 못한 문제 <span class="sub">${failed.length}</span></h2>
       <div class="pids">${failed.map(pidLink).join('') || '<p class="sub">없습니다.</p>'}</div>
-      ${badgeHtml(solvedSet)}`;
+      ${badgeHtml(solvedSet, aIds)}`;
     if (canDeco) wireDeco(deco, () => viewUser(uid));
     const g = view.querySelector('.grass'); if (g) g.scrollLeft = g.scrollWidth; // 좁은 화면에서는 최근 날짜부터 보이게
   }
@@ -2314,6 +2317,7 @@
 
   /* ───────── 문제집: 문제를 묶어 두고, 다 풀면 배지와 보너스 XP ───────── */
   const BADGES = ['🏅', '🥇', '🏆', '⭐', '🔥', '🧪', '⚗️', '🔬', '💎', '🌟', '🧬', '🪐'];
+  const AWARD_BADGES = ['🎖️', '👑', '🛠️', '🏅', '🥇', '🏆', '⭐', '🌟', '🔥', '🧪', '⚗️', '💎'];
   function normBook(b) {
     return {
       id: +b.id, title: String(b.title || '문제집'), description: String(b.description || ''),
@@ -2472,12 +2476,201 @@
     };
   }
 
+  /* ───────── 수여 배지: 관리자가 만들어 사람에게 직접 주는 배지(문제를 풀지 않아도 XP가 붙는다) ───────── */
+  function normAward(a) {
+    return {
+      id: +a.id, title: String(a.title || '배지'), description: String(a.description || ''),
+      xp: Math.max(0, +a.xp || 0), badge: String(a.badge || '🎖️').slice(0, 8), sort: +a.sort || 0,
+    };
+  }
+  const awards = () => (db.awards = Array.isArray(db.awards) ? db.awards : []);
+  const getA = (id) => awards().find((a) => a.id === +id);
+  const myAwardIds = () => (db.myAwards = Array.isArray(db.myAwards) ? db.myAwards : []);
+  function awardBonus(ids) {
+    const s = new Set((ids || []).map(Number));
+    return awards().reduce((n, a) => n + (s.has(a.id) ? a.xp : 0), 0);
+  }
+  async function loadAwards() {
+    if (!ON.on) { awards(); myAwardIds(); return; }
+    const [{ data, error }, mine] = await Promise.all([
+      sb.from('awards').select('id, title, description, xp, badge, sort').order('sort').order('id'),
+      ON.user ? sb.from('user_awards').select('award_id').eq('user_id', ON.user.id) : Promise.resolve({ data: [] }),
+    ]);
+    if (error) {
+      db.awards = []; db.myAwards = [];
+      if (!/does not exist|schema cache/i.test(error.message)) console.warn('배지를 불러오지 못했습니다:', error.message);
+      return;
+    }
+    db.awards = (data || []).map(normAward);
+    db.myAwards = (((mine && mine.data) || [])).map((r) => Number(r.award_id));
+  }
+  const awardsOf = async (uid) => {
+    if (!ON.on) return myAwardIds();
+    const { data } = await sb.from('user_awards').select('award_id').eq('user_id', uid);
+    return (data || []).map((r) => Number(r.award_id));
+  };
+
+  function viewAwards() {
+    const list = awards().slice().sort((a, b) => a.sort - b.sort || a.id - b.id);
+    const canEdit = !ON.on || ON.admin;
+    const mine = new Set(myAwardIds());
+    view.innerHTML = `
+      <h1>배지</h1>
+      <p class="sub">관리자가 직접 주는 배지입니다. 받으면 적힌 XP가 그대로 더해지고, 마이페이지와 랭킹에 반영됩니다.</p>
+      ${canEdit ? '<div class="row"><a class="btn pri" href="#award-new">배지 만들기</a></div>' : ''}
+      ${!list.length ? `<p class="sub">아직 배지가 없습니다.${canEdit ? '' : ''}</p>` : `<div class="bklist">${list.map((a) => `
+        <a class="bkcard ${mine.has(a.id) ? 'done' : ''}" href="#award-${a.id}">
+          <span class="bkb">${esc(a.badge)}</span>
+          <span class="bkt"><b>${esc(a.title)}</b>${a.description ? `<span class="sub bkd">${renderInline(a.description.split('\n')[0])}</span>` : ''}
+            <span class="sub">+${a.xp} XP${mine.has(a.id) ? ' · <b class="okx">받았습니다</b>' : ''}</span></span></a>`).join('')}</div>`}
+      <p class="help">문제집 배지(다 풀면 자동으로 받는 것)는 <a href="#books">문제집</a>에 있습니다.</p>`;
+  }
+
+  async function viewAward(id) {
+    const a = getA(id);
+    if (!a) { view.innerHTML = '<h1>배지를 찾을 수 없습니다</h1><p><a href="#awards">목록으로</a></p>'; return; }
+    const canEdit = !ON.on || ON.admin;
+    const here = location.hash;
+    let holders = [], people = [];
+    if (ON.on) {
+      view.innerHTML = '<p class="sub">불러오는 중…</p>';
+      const [{ data: hs, error }, { data: rk }] = await Promise.all([
+        sb.from('user_awards').select('user_id, granted_at').eq('award_id', a.id),
+        canEdit ? sb.rpc('ranking', { lim: 1000 }) : Promise.resolve({ data: [] }),
+      ]);
+      if (location.hash !== here) return;
+      if (error && !/does not exist|schema cache/i.test(error.message)) { view.innerHTML = `<h1>배지</h1><p class="err">${esc(error.message)}</p>`; return; }
+      const nick = new Map((rk || []).map((r) => [r.user_id, r.nickname]));
+      holders = (hs || []).map((h) => ({ uid: h.user_id, nickname: nick.get(h.user_id) || '', at: h.granted_at }));
+      people = (rk || []).map((r) => ({ uid: r.user_id, nickname: r.nickname }));
+      if (!canEdit && holders.length) {
+        const { data: rk2 } = await sb.rpc('ranking', { lim: 1000 });
+        const n2 = new Map((rk2 || []).map((r) => [r.user_id, r.nickname]));
+        holders = holders.map((h) => ({ ...h, nickname: h.nickname || n2.get(h.uid) || '(알 수 없음)' }));
+      }
+    } else if (myAwardIds().includes(a.id)) {
+      holders = [{ uid: 'me', nickname: '나', at: null }];
+    }
+    const has = new Set(holders.map((h) => h.uid));
+    const mineHas = ON.on ? (!!ON.user && has.has(ON.user.id)) : has.has('me');
+    view.innerHTML = `
+      <h1><span class="bkb big ${mineHas ? '' : 'off'}">${esc(a.badge)}</span> ${esc(a.title)}</h1>
+      ${a.description ? `<div class="stmt">${renderStatement(a.description)}</div>` : ''}
+      <p class="sub">받으면 <b>+${a.xp} XP</b>${mineHas ? ' · <b class="okx">받았습니다</b>' : ''}</p>
+      <div class="row"><a class="btn ghost" href="#awards">목록</a>${canEdit ? `<a class="btn ghost" href="#award-edit-${a.id}">수정</a>` : ''}
+        ${!ON.on ? `<button type="button" class="btn ghost" id="amine">${mineHas ? '나에게서 거두기' : '나에게 주기'}</button>` : ''}</div>
+      <h2>받은 사람 <span class="sub">${holders.length}명</span></h2>
+      <div class="bdgs">${holders.map((h) => `<a class="bdg on" href="${h.uid === 'me' ? '#user-me' : '#user-' + h.uid}">
+        <span class="bdge">${esc(a.badge)}</span><span class="bdgt">${esc(h.nickname || '(알 수 없음)')}</span>
+        <span class="sub">${h.at ? dayKey(Date.parse(h.at)) : ''}</span></a>`).join('') || '<p class="sub">아직 없습니다.</p>'}</div>
+      ${canEdit && ON.on ? `
+        <h2>주기 · 거두기</h2>
+        <p class="sub">닉네임으로 찾아 누르면 바로 주고, 다시 누르면 거둡니다.</p>
+        <div class="row"><input type="search" id="aq" placeholder="닉네임으로 찾기" aria-label="사람 찾기"></div>
+        <div id="ares" class="bkres"></div>
+        <p id="amsg" class="err" aria-live="polite"></p>` : ''}`;
+    const mineBtn = document.getElementById('amine');
+    if (mineBtn) mineBtn.onclick = () => {
+      db.myAwards = mineHas ? myAwardIds().filter((x) => x !== a.id) : [...myAwardIds(), a.id];
+      save(); drawMe(); viewAward(a.id);
+    };
+    if (!(canEdit && ON.on)) return;
+    const q = document.getElementById('aq'), res = document.getElementById('ares'), msg = document.getElementById('amsg');
+    const draw = () => {
+      const s = q.value.trim().toLowerCase();
+      const hit = people.filter((p) => !s || p.nickname.toLowerCase().includes(s)).slice(0, 60);
+      res.innerHTML = hit.map((p) => `<button type="button" class="bkrow ${has.has(p.uid) ? 'on' : ''}" data-uid="${esc(p.uid)}">
+        <span class="bkrt">${esc(p.nickname)}</span><span class="sub">${has.has(p.uid) ? '가지고 있음 · 눌러서 거두기' : '눌러서 주기'}</span></button>`).join('')
+        || '<p class="sub">찾는 사람이 없습니다.</p>';
+      res.querySelectorAll('[data-uid]').forEach((el) => { el.onclick = () => toggle(el.dataset.uid); });
+    };
+    const toggle = async (uid) => {
+      msg.className = 'sub'; msg.textContent = '저장하는 중…';
+      const { error } = has.has(uid)
+        ? await sb.from('user_awards').delete().eq('user_id', uid).eq('award_id', a.id)
+        : await sb.from('user_awards').insert({ user_id: uid, award_id: a.id, granted_by: ON.user ? ON.user.id : null });
+      if (error) { msg.className = 'err'; msg.textContent = (/does not exist|schema cache/i.test(error.message) ? 'user_awards 표가 없습니다. awards.sql을 한 번 실행하세요.' : '실패: ' + error.message); return; }
+      await loadAwards(); drawMe();
+      viewAward(a.id);
+    };
+    q.addEventListener('input', draw);
+    draw();
+  }
+
+  function viewAwardEdit(id) {
+    const orig = id ? getA(id) : null;
+    if (id && !orig) { view.innerHTML = '<h1>배지를 찾을 수 없습니다</h1>'; return; }
+    const a = orig ? { ...orig } : normAward({ id: 0, title: '', xp: 100, badge: '🎖️' });
+    view.innerHTML = `
+      <h1>${orig ? '배지 수정' : '배지 만들기'}</h1>
+      <p class="sub">문제를 풀지 않아도 주는 배지입니다. 받은 사람의 XP에 그대로 더해집니다.</p>
+      <form class="form" id="af" novalidate>
+        <div class="field"><label for="at">이름</label><input type="text" id="at" value="${esc(a.title)}" placeholder="예: 관리자" required></div>
+        <div class="field"><label for="ad">설명 <span class="sub" style="font-weight:400">(본문과 같은 표기를 쓸 수 있습니다)</span></label>
+          <textarea id="ad" style="min-height:80px">${esc(a.description)}</textarea></div>
+        <div class="two">
+          <div class="field"><label for="ax">XP</label><input type="number" id="ax" min="0" step="10" value="${a.xp}">
+            <p class="help">0 이상만 넣을 수 있습니다.</p></div>
+          <div class="field"><span class="lbl">그림</span>
+            <div class="bdpick">${AWARD_BADGES.map((e) => `<button type="button" class="bdb ${a.badge === e ? 'on' : ''}" data-e="${e}">${e}</button>`).join('')}
+              <input type="text" id="ab" value="${esc(a.badge)}" maxlength="8" aria-label="배지 문자"></div></div>
+        </div>
+        <p id="afmsg" class="err" aria-live="polite"></p>
+        <div class="row"><button class="btn pri" type="submit">저장</button>
+          <a class="btn ghost" href="${orig ? '#award-' + orig.id : '#awards'}">취소</a>
+          ${orig ? '<button type="button" class="btn ghost danger" id="adel">삭제</button>' : ''}</div>
+      </form>`;
+    const $ = (x) => document.getElementById(x);
+    view.querySelectorAll('.bdb').forEach((el) => { el.onclick = () => { $('ab').value = el.dataset.e; view.querySelectorAll('.bdb').forEach((x) => x.classList.toggle('on', x === el)); }; });
+    const del = $('adel');
+    if (del) armBtn(del, '삭제', async () => {
+      if (ON.on) {
+        const { error } = await sb.from('awards').delete().eq('id', orig.id);
+        if (error) { $('afmsg').textContent = '삭제 실패: ' + error.message; return; }
+      }
+      db.awards = awards().filter((x) => x.id !== orig.id);
+      db.myAwards = myAwardIds().filter((x) => x !== orig.id);
+      save(); drawMe();
+      location.hash = 'awards';
+    });
+    $('af').onsubmit = async (e) => {
+      e.preventDefault();
+      const msg = $('afmsg');
+      const row = {
+        title: $('at').value.trim(), description: $('ad').value,
+        xp: Math.max(0, Math.round(+$('ax').value || 0)), badge: ($('ab').value || '🎖️').slice(0, 8), sort: a.sort,
+      };
+      if (!row.title) { msg.textContent = '이름을 적어 주세요.'; return; }
+      msg.className = 'sub'; msg.textContent = '저장하는 중…';
+      if (ON.on) {
+        const q = orig ? sb.from('awards').update(row).eq('id', orig.id).select('id').maybeSingle()
+                       : sb.from('awards').insert(row).select('id').maybeSingle();
+        const { data, error } = await q;
+        if (error) { msg.className = 'err'; msg.textContent = /does not exist|schema cache/i.test(error.message) ? 'awards 표가 없습니다. awards.sql을 한 번 실행하세요.' : '저장 실패: ' + error.message; return; }
+        await loadAwards(); drawMe();
+        location.hash = 'award-' + ((data && data.id) || (orig && orig.id));
+        return;
+      }
+      let nid = orig ? orig.id : Math.max(0, ...awards().map((x) => x.id)) + 1;
+      if (orig) Object.assign(orig, normAward({ ...row, id: orig.id }));
+      else awards().push(normAward({ ...row, id: nid }));
+      save(); drawMe();
+      location.hash = 'award-' + nid;
+    };
+  }
+
   /* 마이페이지 배지 칸 */
-  function badgeHtml(set) {
+  function badgeHtml(set, awardIds) {
     const list = books().slice().sort((a, b) => a.sort - b.sort || a.id - b.id);
-    if (!list.length) return '';
+    const mine = new Set((awardIds || []).map(Number));
+    const given = awards().filter((a) => mine.has(a.id)).sort((a, b) => a.sort - b.sort || a.id - b.id);
+    const givenHtml = given.length ? `<h2>받은 배지 <span class="sub">${given.length}개 · +${given.reduce((n, a) => n + a.xp, 0)} XP</span></h2>
+      <div class="bdgs">${given.map((a) => `<a class="bdg on" href="#award-${a.id}" title="${esc(a.title)} · +${a.xp} XP">
+        <span class="bdge">${esc(a.badge)}</span><span class="bdgt">${esc(a.title)}</span>
+        <span class="sub">+${a.xp} XP</span></a>`).join('')}</div>` : '';
+    if (!list.length) return givenHtml;
     const got = list.filter((b) => bookProgress(b, set).ok);
-    return `<h2>배지 <span class="sub">${got.length} / ${list.length}</span></h2>
+    return givenHtml + `<h2>문제집 배지 <span class="sub">${got.length} / ${list.length}</span></h2>
       <div class="bdgs">${list.map((b) => {
         const g = bookProgress(b, set);
         return `<a class="bdg ${g.ok ? 'on' : 'off'}" href="#book-${b.id}" title="${esc(b.title)} · ${g.done}/${g.total}${g.ok ? ' · 완료' : ''}">
@@ -2599,9 +2792,10 @@
     const canEdit = !ON.on || ON.admin;
     document.body.classList.toggle('noadm', !canEdit);
     document.body.classList.toggle('online', ON.on);
-    const nav = h === 'home' ? 'home' : h === 'rank' || h.startsWith('user-') ? 'rank' : h === 'login' || h === 'signup' ? 'login' : h === 'wrong' ? 'wrong' : h.startsWith('book') ? 'books' : h.startsWith('board') ? 'board' : h.startsWith('status') ? 'status' : h === 'new' || h.startsWith('edit') ? 'new' : h === 'data' ? 'data' : 'problems';
+    const nav = h === 'home' ? 'home' : h === 'rank' || h.startsWith('user-') ? 'rank' : h === 'login' || h === 'signup' ? 'login' : h === 'wrong' ? 'wrong' : h.startsWith('award') ? 'awards' : h.startsWith('book') ? 'books' : h.startsWith('board') ? 'board' : h.startsWith('status') ? 'status' : h === 'new' || h.startsWith('edit') ? 'new' : h === 'data' ? 'data' : 'problems';
     document.querySelectorAll('nav a').forEach((a) => a.classList.toggle('on', a.dataset.nav === nav));
     if (!canEdit && (h === 'book-new' || /^book-edit-/.test(h))) { view.innerHTML = '<h1>관리자 전용</h1><p class="sub">문제집은 관리자만 만들 수 있습니다. <a href="#books">문제집 보기</a></p>'; return; }
+    if (!canEdit && (h === 'award-new' || /^award-edit-/.test(h))) { view.innerHTML = '<h1>관리자 전용</h1><p class="sub">배지는 관리자만 만들 수 있습니다. <a href="#awards">배지 보기</a></p>'; return; }
     if (!canEdit && (h === 'new' || h === 'data' || /^edit-/.test(h))) { view.innerHTML = '<h1>관리자 전용</h1><p class="sub">문제 만들기·수정·데이터는 관리자만 쓸 수 있습니다.</p>'; return; }
     if (h === 'home') viewHome();
     else if (h === 'login' || h === 'signup') viewLogin();
@@ -2617,6 +2811,10 @@
     else if (h === 'book-new') viewBookEdit(null);
     else if ((m = h.match(/^book-edit-(\d+)$/))) viewBookEdit(m[1]);
     else if ((m = h.match(/^book-(\d+)$/))) viewBook(m[1]);
+    else if (h === 'awards') viewAwards();
+    else if (h === 'award-new') viewAwardEdit(null);
+    else if ((m = h.match(/^award-edit-(\d+)$/))) viewAwardEdit(m[1]);
+    else if ((m = h.match(/^award-(\d+)$/))) viewAward(m[1]);
     else if (h === 'board') viewBoard();
     else if (h === 'board-new') viewPostEdit(null);
     else if ((m = h.match(/^board-edit-(\d+)$/))) viewPostEdit(m[1]);
