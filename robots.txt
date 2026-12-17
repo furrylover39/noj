@@ -1,0 +1,5 @@
+# NOJ · 남상일 온라인 저지
+User-agent: *
+Allow: /
+
+Sitemap: https://furrylover39.github.io/noj/sitemap.xml
