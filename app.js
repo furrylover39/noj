@@ -701,12 +701,12 @@
 
   /* ───────── 답안 창 열고 닫기 ─────────
      넓은 화면: 오른쪽 칸(기본 열림, 상태 기억). 좁은 화면: 오른쪽에서 밀려 나오는 창(기본 닫힘).
-     단축키: Ctrl+Shift (Mac은 ⌘+Shift)를 눌렀다 떼면 열고 닫는다. 오른쪽 가장자리 화살표로도 연다. */
+     단축키: Ctrl+Space (Mac은 ⌘+Space, 스포트라이트와 겹치면 Ctrl+Space)로 열고 닫는다. 오른쪽 가장자리 화살표로도 연다. */
   const PANEL_KEY = 'chem-oj:panel';
   const narrow = window.matchMedia('(max-width: 900px)');
   const panelState = { wide: localStorage.getItem(PANEL_KEY) !== 'closed', narrow: false };
   const isMac = /Mac|iPhone|iPad|iPod/.test(navigator.platform || navigator.userAgent);
-  const SHORT = isMac ? '⌘+Shift' : 'Ctrl+Shift';
+  const SHORT = isMac ? '⌘+Space' : 'Ctrl+Space';
   function panelOpen() { return narrow.matches ? panelState.narrow : panelState.wide; }
   function applyPanel(focus) {
     const g = document.querySelector('.pgrid');
@@ -729,22 +729,15 @@
   }
   const togglePanel = () => setPanel(!panelOpen(), true);
   narrow.addEventListener ? narrow.addEventListener('change', () => applyPanel(false)) : narrow.addListener(() => applyPanel(false));
-  // Ctrl+Shift만 눌렀다 뗐을 때(다른 키 없이)만 반응한다. Ctrl+Shift+T 같은 브라우저 단축키와 겹치지 않게.
-  let combo = false;
+  // Ctrl+Space(맥은 ⌘+Space, 스포트라이트가 가로채면 Ctrl+Space)로 답안 창을 열고 닫는다.
   document.addEventListener('keydown', (e) => {
-    const mod = e.key === 'Control' || e.key === 'Meta' || e.key === 'Shift';
-    if (!mod) { combo = false; return; }
-    const ctl = isMac ? e.metaKey || e.ctrlKey : e.ctrlKey || e.metaKey;
-    combo = ctl && e.shiftKey && !e.altKey;
+    if (e.code !== 'Space' && e.key !== ' ' && e.key !== 'Spacebar') return;
+    if (e.altKey || e.shiftKey || !(e.ctrlKey || e.metaKey)) return;
+    if (!document.querySelector('.pgrid')) return;
+    e.preventDefault();
+    e.stopPropagation();
+    togglePanel();
   }, true);
-  document.addEventListener('keyup', (e) => {
-    if (!combo) return;
-    if (e.key === 'Control' || e.key === 'Meta' || e.key === 'Shift') {
-      combo = false;
-      if (document.querySelector('.pgrid')) { e.preventDefault(); togglePanel(); }
-    }
-  }, true);
-  window.addEventListener('blur', () => { combo = false; });
 
   /* 찍기 방지(감점 없음): 객관식이 들어 있는 문제를 못 맞힌 상태에서 연속으로 틀리면 대기 시간이 늘어난다 */
   const COOL = [0, 10, 30, 60, 120, 300];
