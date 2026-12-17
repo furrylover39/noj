@@ -102,6 +102,11 @@
 
   /* ───────── 입력기 ───────── */
 
+  // 라텍스 직접 입력 모드를 쓸지 기억해 둔다(입력칸마다 따로 켤 수도 있다)
+  const TEX_PREF = 'chem-oj:tex';
+  const texPref = () => { try { return localStorage.getItem(TEX_PREF) === 'on'; } catch (e) { return false; } };
+  const TEX_PH = { numeric: '예: 6.02\\times10^{23}', formula: '예: H_2SO_4,  SO_4^{2-}', reaction: '예: 2H_2 + O_2 \\rightarrow 2H_2O' };
+
   class NaturalEditor {
     constructor(el, opts = {}) {
       this.el = el;
@@ -114,6 +119,31 @@
       this.mf = mf;
       mf.setAttribute('aria-label', opts.label || '답 입력');
       el.appendChild(mf);
+      // 라텍스를 글자 그대로 치는 칸(같은 자리에서 수식 칸과 번갈아 쓴다)
+      const ta = document.createElement('textarea');
+      this.ta = ta;
+      ta.className = 'ne-tex';
+      ta.rows = 1;
+      ta.spellcheck = false;
+      ta.autocapitalize = 'off';
+      ta.autocomplete = 'off';
+      ta.setAttribute('aria-label', (opts.label || '답 입력') + ' (라텍스)');
+      ta.placeholder = TEX_PH[this.mode] || '라텍스로 입력';
+      ta.hidden = true;
+      el.appendChild(ta);
+      const btn = document.createElement('button');
+      this.texBtn = btn;
+      btn.type = 'button';
+      btn.className = 'ne-texb';
+      btn.textContent = 'TeX';
+      btn.title = '라텍스로 직접 입력 (Alt+L)';
+      btn.setAttribute('aria-pressed', 'false');
+      btn.setAttribute('aria-label', '라텍스 직접 입력');
+      btn.addEventListener('mousedown', (e) => e.preventDefault());
+      btn.addEventListener('click', () => { this.setTex(!this.tex); this.focus(); });
+      if (opts.keypad !== false) el.appendChild(btn);   // 계산기 입력칸에는 붙이지 않는다
+      this.texOk = opts.keypad !== false;
+      this.tex = false;
       const ph = opts.placeholder || '';
       const setup = () => {
         mf.mathVirtualKeyboardPolicy = 'manual';
@@ -134,9 +164,61 @@
       }, true);
       mf.addEventListener('input', () => this._changed());
       el.addEventListener('mousedown', (e) => { if (e.target === el) { e.preventDefault(); this.focus(); } });
+      ta.addEventListener('focusin', () => { NaturalEditor.active = this; el.classList.add('focused'); Keypad.onFocus(this); });
+      ta.addEventListener('focusout', () => { el.classList.remove('focused'); Keypad.onBlur(this); });
+      ta.addEventListener('input', () => this._changed());
+      ta.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); e.stopPropagation(); this.onEnter(); }
+      });
+      const alt = (e) => { if (e.altKey && (e.key === 'l' || e.key === 'L' || e.code === 'KeyL')) { e.preventDefault(); this.setTex(!this.tex); this.focus(); } };
+      mf.addEventListener('keydown', alt, true);
+      ta.addEventListener('keydown', alt);
+      if (this.texOk && texPref()) this.setTex(true, false);
     }
     get chem() { return this.mode === 'formula' || this.mode === 'reaction'; }
+    /* 라텍스 직접 입력 모드 켜고 끄기 */
+    setTex(on, remember) {
+      on = !!on;
+      if (on === this.tex || (on && !this.texOk)) return;
+      if (on) this.ta.value = this.getLatex();
+      else { const v = this.ta.value; if (this.mf.setValue) this.mf.setValue(v, { silenceNotifications: true }); else this.mf.value = v; }
+      this.tex = on;
+      this.mf.hidden = on;
+      this.ta.hidden = !on;
+      this.el.classList.toggle('tex', on);
+      this.texBtn.setAttribute('aria-pressed', String(on));
+      if (remember !== false) { try { localStorage.setItem(TEX_PREF, on ? 'on' : 'off'); } catch (e) { /* 저장소 없음 */ } }
+      this._changed();
+    }
+    get field() { return this.tex ? this.ta : this.mf; }
+    _texInsert(latex) {
+      const ta = this.ta;
+      let t = String(latex || '').replace(/#@/g, '');
+      let car = t.search(/#\?|#0/);
+      t = t.replace(/#\?|#0/g, '');
+      if (/\\[A-Za-z]+$/.test(t)) { t += ' '; if (car < 0) car = t.length; }
+      const a = ta.selectionStart, b = ta.selectionEnd;
+      ta.value = ta.value.slice(0, a) + t + ta.value.slice(b);
+      const p = a + (car >= 0 ? car : t.length);
+      ta.setSelectionRange(p, p);
+      this._changed();
+    }
+    _texCommand(c) {
+      const ta = this.ta, a = ta.selectionStart, b = ta.selectionEnd;
+      if (c === 'deleteBackward') {
+        if (a !== b) ta.value = ta.value.slice(0, a) + ta.value.slice(b);
+        else if (a > 0) { ta.value = ta.value.slice(0, a - 1) + ta.value.slice(a); ta.setSelectionRange(a - 1, a - 1); }
+      } else if (c === 'moveToPreviousChar') { const p = Math.max(0, a - 1); ta.setSelectionRange(p, p); }
+      else if (c === 'moveToNextChar') { const p = Math.min(ta.value.length, b + 1); ta.setSelectionRange(p, p); }
+      this._changed();
+    }
     _changed() {
+      if (this.tex) {
+        this.onChange(this.getValue());
+        cancelAnimationFrame(this._raf);
+        this._raf = requestAnimationFrame(() => this.onChange(this.getValue()));
+        return;
+      }
       if (this.chem && !this._fixing) {
         const lx = this.mf.getValue('latex-unstyled');
         const atEnd = this.mf.position >= this.mf.lastOffset;
@@ -152,27 +234,41 @@
       cancelAnimationFrame(this._raf);
       this._raf = requestAnimationFrame(() => this.onChange(this.getValue())); // 빠른 입력에서도 마지막 값으로 맞춘다
     }
-    focus() { NaturalEditor.active = this; this.mf.focus(); }
-    getValue() { return latexToPlain(this.mf.getValue ? this.mf.getValue('latex-unstyled') : this.mf.value); }
+    focus() { NaturalEditor.active = this; this.field.focus(); }
+    getValue() { return latexToPlain(this.getLatex()); }
     setValue(str) {
       const lx = plainToLatex(str);
-      if (this.mf.setValue) this.mf.setValue(lx, { silenceNotifications: true }); else this.mf.value = lx;
+      if (this.tex) this.ta.value = lx;
+      else if (this.mf.setValue) this.mf.setValue(lx, { silenceNotifications: true }); else this.mf.value = lx;
       this.onChange(this.getValue());
     }
     /* LaTeX를 그대로 넣고 읽는다(출제 화면에서 수식을 붙여 넣을 때 쓴다) */
-    getLatex() { return this.mf.getValue ? this.mf.getValue('latex-unstyled') : plainToLatex(this.mf.value); }
+    getLatex() {
+      if (this.tex) return this.ta.value;
+      return this.mf.getValue ? this.mf.getValue('latex-unstyled') : plainToLatex(this.mf.value);
+    }
     setLatex(lx) {
       const v = String(lx || '');
-      if (this.mf.setValue) this.mf.setValue(v, { silenceNotifications: true }); else this.mf.value = latexToPlain(v);
+      if (this.tex) this.ta.value = v;
+      else if (this.mf.setValue) this.mf.setValue(v, { silenceNotifications: true }); else this.mf.value = latexToPlain(v);
       this.onChange(this.getValue());
     }
-    setMode(m) { this.mode = m; if (NaturalEditor.active === this) Keypad.sync(); }
-    clear() { this.setValue(''); this._changed(); }
+    setMode(m) {
+      this.mode = m;
+      if (this.ta) this.ta.placeholder = TEX_PH[m] || '라텍스로 입력';
+      if (NaturalEditor.active === this) Keypad.sync();
+    }
+    clear() { if (this.tex) { this.ta.value = ''; this._changed(); } else { this.setValue(''); this._changed(); } }
     insert(latex) {
+      if (this.tex) return this._texInsert(latex);
       this.mf.insert(latex, { focus: true, selectionMode: 'placeholder', format: 'latex' });
       this._changed();
     }
-    command(c) { this.mf.executeCommand(c); this._changed(); }
+    command(c) {
+      if (this.tex) return this._texCommand(c);
+      this.mf.executeCommand(c);
+      this._changed();
+    }
   }
   NaturalEditor.active = null;
   NaturalEditor.latexToPlain = latexToPlain;
@@ -280,7 +376,7 @@
         if (!e) return;
         if (b.dataset.el) e.insert(b.dataset.el);
         else { const [ri, ci] = b.dataset.k.split(',').map(Number); TABS[this.tab].rows[ri][ci].act(e); }
-        if (!b.dataset.keepBlur) e.mf.focus();
+        if (!b.dataset.keepBlur) e.focus();
       });
       this.render();
     },
@@ -309,7 +405,7 @@
     },
     onBlur() {
       clearTimeout(this._t);
-      this._t = setTimeout(() => { const a = document.activeElement; if (!a || a.tagName !== 'MATH-FIELD') { this.focused = false; this.show(); } }, 150);
+      this._t = setTimeout(() => { const a = document.activeElement; const on = a && (a.tagName === 'MATH-FIELD' || (a.classList && a.classList.contains('ne-tex'))); if (!on) { this.focused = false; this.show(); } }, 150);
     },
     sync() {
       const e = NaturalEditor.active;

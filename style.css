@@ -98,6 +98,15 @@ textarea{width:100%;min-height:160px;resize:vertical;line-height:1.5}
 .ne-ph{display:inline-block;width:.6em;height:.9em;border:1.5px dashed var(--mute);vertical-align:middle;margin:0 1px}
 .ne-caret{display:inline-block;width:2px;height:1.1em;margin:0 -1px;background:var(--blue);align-self:center;animation:blink 1s steps(1) infinite}
 .ne-hint{color:var(--mute);font:15px var(--sans);margin-left:6px}
+/* 라텍스 직접 입력 */
+.ne-tex{flex:1;min-width:0;border:0;background:transparent;outline:none;color:var(--ink);resize:none;
+  font:17px/1.6 ui-monospace,SFMono-Regular,Menlo,Consolas,"D2Coding",monospace;padding:4px 0;margin:0;
+  height:30px;min-height:30px;white-space:pre;overflow-x:auto;overflow-y:hidden;box-sizing:content-box}
+.ne-tex::placeholder{color:var(--mute);font-size:15px}
+.ne-texb{flex:0 0 auto;align-self:center;margin-left:6px;border:1px solid var(--rule);background:var(--card);
+  color:var(--mute);border-radius:4px;padding:3px 8px;font:700 12px/1.4 var(--sans);cursor:pointer}
+.ne-texb:hover{border-color:var(--blue);color:var(--blue)}
+.ne-texb[aria-pressed="true"]{background:var(--blue);border-color:var(--blue);color:#fff}
 @keyframes blink{50%{opacity:0}}
 @media(prefers-reduced-motion:reduce){.ne-caret{animation:none}}
 
